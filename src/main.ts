@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { McpServer } from "@modelcontextprotocol/server";
 import { loadAuthConfig } from "./auth/config.js";
@@ -12,6 +13,23 @@ import { PHOTO_TOOLS } from "./tools/index.js";
 
 const require = createRequire(import.meta.url);
 const { version } = require("../package.json") as { version: string };
+
+export const DESCRIPTION =
+  "Search and view photos in your Immich library by what they show, the text in them, or " +
+  "who, where and when (read-only)";
+export const WEBSITE_URL = "https://github.com/miguelarios/immich-mcp";
+
+/**
+ * The icon travels inside `serverInfo` as `data:` URIs, so stdio and HTTP clients both get it
+ * without a public URL or a route of our own. Read once: `createServer` runs per request.
+ * `assets/` sits next to `src/` and `dist/`, so the same path works from either.
+ */
+const iconFile = (size: number) => new URL(`../assets/icon-${size}.png`, import.meta.url);
+export const ICONS = [48, 256].map((size) => ({
+  src: `data:image/png;base64,${readFileSync(iconFile(size)).toString("base64")}`,
+  mimeType: "image/png",
+  sizes: [`${size}x${size}`],
+}));
 
 export const INSTRUCTIONS =
   "Search and look at the user's Immich photo library (read-only). " +
@@ -29,7 +47,14 @@ export const INSTRUCTIONS =
  */
 export function createServer(library: PhotoLibrary): McpServer {
   const server = new McpServer(
-    { name: "immich-mcp", title: "Immich Photos", version },
+    {
+      name: "immich-mcp",
+      title: "Immich Photos",
+      version,
+      description: DESCRIPTION,
+      websiteUrl: WEBSITE_URL,
+      icons: ICONS,
+    },
     {
       capabilities: { tools: { listChanged: false } },
       instructions: INSTRUCTIONS,

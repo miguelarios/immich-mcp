@@ -33,6 +33,8 @@ WORKDIR /app
 COPY --from=build /app/package.json ./package.json
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
+# The server icon, read at startup and sent to clients inside serverInfo.
+COPY assets ./assets
 
 # An image is for running the server as a service, so it defaults to
 # Streamable HTTP on port 3000. A stdio client overrides it:
