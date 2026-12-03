@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.1 (2026-12-03)
+
+The server introduces itself properly in MCP clients.
+
+- `serverInfo` carries a description, a website (this repository) and an icon in 48 and 256 px,
+  so connector lists and app pickers can show more than the bare name. Nothing to configure: the
+  icon is sent inside the connection, over stdio and HTTP alike.
+
 ## 0.4.0 (2026-11-22)
 
 The rest of Immich's search filters, and inputs grouped like its filter panel.
