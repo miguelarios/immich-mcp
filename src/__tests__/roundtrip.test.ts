@@ -10,7 +10,7 @@ import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { afterEach, describe, expect, it } from "vitest";
 import { ImmichClient } from "../immich/client.js";
 import { PhotoLibrary } from "../library/PhotoLibrary.js";
-import { INSTRUCTIONS, createServer } from "../main.js";
+import { DESCRIPTION, INSTRUCTIONS, WEBSITE_URL, createServer } from "../main.js";
 import { serveHttp } from "../mcp/tools.js";
 import { PHOTO_TOOLS } from "../tools/index.js";
 import { BASE, IDS, fakeImmich } from "./fakeImmich.js";
@@ -62,6 +62,25 @@ describe.each<Era>(["legacy", "modern"])("immich-mcp over the wire (%s era)", (e
     const { client } = await connect(era);
     expect(client.getProtocolEra()).toBe(era);
     if (era === "legacy") expect(client.getInstructions()).toBe(INSTRUCTIONS);
+  });
+
+  it("identifies itself with a description, website and PNG icons", async () => {
+    const { client } = await connect(era);
+    const info = client.getServerVersion();
+    expect(info).toMatchObject({
+      name: "immich-mcp",
+      title: "Immich Photos",
+      description: DESCRIPTION,
+      websiteUrl: WEBSITE_URL,
+    });
+    expect(info?.icons?.map((i) => [i.mimeType, i.sizes])).toEqual([
+      ["image/png", ["48x48"]],
+      ["image/png", ["256x256"]],
+    ]);
+    for (const icon of info?.icons ?? []) {
+      const png = Buffer.from(icon.src.replace(/^data:image\/png;base64,/, ""), "base64");
+      expect(png.subarray(1, 4).toString(), icon.src.slice(0, 30)).toBe("PNG");
+    }
   });
 
   it("advertises every tool as read-only, titled, in a stable order", async () => {

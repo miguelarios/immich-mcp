@@ -226,3 +226,22 @@ A second factor. The password form goes straight to Immich's password login, so 
 second factor put in front of Immich's web login later. When that day comes, either turn the
 form off (`IMMICH_MCP_PASSWORD_SIGN_IN=false`) or put the identity provider in front of this
 page as a step before it.
+
+# Design: how the server identifies itself
+
+`serverInfo` carries every field MCP's `Implementation` defines: `name`, `title`, `version`,
+`description`, `websiteUrl` (the repository) and `icons`, so connector lists and app pickers can
+show more than a bare name.
+
+## Decisions
+
+- **Icons as `data:` URIs.** Two PNGs (48 and 256 px, about 7 KB together once base64-encoded)
+  from `assets/`, read once at startup and sent inside `serverInfo`. They reach stdio and HTTP
+  clients alike, need no public URL, and leave the vendored transport untouched. The spec requires
+  clients to support PNG, so no SVG is sent; `assets/icon.png` (512 px) is the source the two
+  sizes are made from.
+
+### Rejected
+
+- **Serving `/icon.png` over HTTP.** It needs a route in the vendored `http.ts` (drifting from
+  pim-core) and a public URL setting, and stdio clients would get no icon.
