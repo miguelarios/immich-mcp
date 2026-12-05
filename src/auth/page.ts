@@ -113,6 +113,8 @@ ${request}
 </form>
 <p class="note">Your password is sent to Immich once, to create a read-only key for this app. It is
 not stored. To disconnect later, delete that key in Immich (Account Settings, API Keys).</p>
+<p class="note">Connected from ${escapeHtml(view.clientName)} before? Connecting again replaces that
+connection, so another device using it will ask you to sign in again.</p>
 <details>
 <summary>Use an API key instead</summary>
 ${keyForm}
