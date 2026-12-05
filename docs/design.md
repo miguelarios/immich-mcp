@@ -157,6 +157,20 @@ authorization server, and signing in means giving it a key.
     not the same app on a second computer, and not a stranger's client that calls itself
     "Claude". A client that registers afresh every time leaves keys behind; those are removed
     once they are older than a sign-in can last (a year).
+  - One connection per registration, on purpose (#16). A registration can sign in more than once
+    (a second device, a reconnect from another browser), and the later sign-in replaces the
+    earlier key, so the earlier connection fails at its next hourly refresh. A random suffix per
+    sign-in would keep both, but every reconnect would then leave a key behind until the yearly
+    cleanup, and it only matters when the same person signs in twice through one registration.
+    The sign-in page says that connecting again replaces the earlier connection instead.
+    "Same registration" is strict: this server only accepts client ids it sealed itself (no
+    client-id metadata URLs), and each seal has a random IV, so two agents, or two instances of
+    one agent with the same name and callback, that register separately always get separate keys.
+    Only a client that copies another's stored registration shares one.
+  - Each registration and each connection logs one line: the app's name (JSON-quoted, so a name
+    cannot forge a log line), the first six hex digits of the registration's hash (the same as in
+    the key's name in Immich) and the host it returns to. Never the email, the client id itself,
+    a key or a token.
   - Immich sees every attempt as coming from this server and cannot throttle guesses per caller,
     so attempts are counted per account here (five wrong in 15 minutes), on top of the
     per-address budget. An attempt counts from the moment it is sent, not when Immich answers,

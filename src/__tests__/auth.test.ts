@@ -37,11 +37,13 @@ function setup({ passwordSignIn = true } = {}) {
   fake.apiKeys.set(JOSE_KEY, [...READ_PERMISSIONS, "album.statistics"]);
   // Starts at the real time: the SDK checks token expiry against the real clock.
   const clock = { ms: Date.now() };
+  const logs: string[] = [];
   const oauth = createOAuthServer({
     config: { publicUrl: PUBLIC, secret: SECRET, redirectUris: [], passwordSignIn },
     immich: { baseUrl: BASE, publicUrl: BASE, timeoutMs: 30_000 },
     fetch: fake.fetch,
     now: () => clock.ms,
+    log: (message) => logs.push(message),
   });
   const libraries = new LibraryPool(
     (apiKey) =>
@@ -110,7 +112,19 @@ function setup({ passwordSignIn = true } = {}) {
     return { clientId: client.client_id as string, verifier, code, location, response, tokens };
   };
 
-  return { fake, clock, oauth, factory, get, postForm, postJson, register, openSignIn, signIn };
+  return {
+    fake,
+    clock,
+    logs,
+    oauth,
+    factory,
+    get,
+    postForm,
+    postJson,
+    register,
+    openSignIn,
+    signIn,
+  };
 }
 
 const INITIALIZE = {
@@ -410,6 +424,8 @@ describe("signing in with an Immich email and password", () => {
     expect(html).toContain('autocomplete="current-password"');
     expect(html).toContain("<summary>Use an API key instead</summary>");
     expect(html).toContain("It is\nnot stored");
+    // One connection per registration (#16): the page says a reconnect replaces the earlier one.
+    expect(html).toContain("Connected from Claude before? Connecting again replaces that");
   });
 
   it("creates a read-only key, signs out of Immich, and connects with that key", async () => {
@@ -455,8 +471,12 @@ describe("signing in with an Immich email and password", () => {
   });
 
   /** Signs in again through an existing registration, as a client reconnecting does. */
-  const signInAgain = async (ctx: ReturnType<typeof setup>, clientId: string) => {
-    const { request } = await ctx.openSignIn(clientId, challenge);
+  const signInAgain = async (
+    ctx: ReturnType<typeof setup>,
+    clientId: string,
+    redirectUri = CLAUDE,
+  ) => {
+    const { request } = await ctx.openSignIn(clientId, challenge, redirectUri);
     const response = await ctx.postForm("/authorize", {
       request,
       method: "password",
@@ -537,6 +557,36 @@ describe("signing in with an Immich email and password", () => {
       "Immich MCP (Another App",
       "Immich MCP (Claude",
     ]);
+  });
+
+  it("gives every registration its own key, even two of the same app on the same address", async () => {
+    const ctx = setup();
+    // Two instances of one agent: same name, same loopback callback, registered separately.
+    const loopback = "http://127.0.0.1:8765/callback";
+    const first = (await ctx.register([loopback], "Hermes")).body.client_id;
+    const second = (await ctx.register([loopback], "Hermes")).body.client_id;
+    expect(first).not.toBe(second);
+    const tokens = await signInAgain(ctx, first, loopback);
+    await signInAgain(ctx, second, loopback);
+    expect(ctx.fake.createdKeys).toHaveLength(2);
+    expect(new Set(ctx.fake.createdKeys.map((key) => key.name)).size).toBe(2);
+    expect((await refresh(ctx, first, tokens.refresh_token)).status).toBe(200);
+  });
+
+  it("logs each registration and connection by app, registration and return host, nothing secret", async () => {
+    const ctx = setup();
+    const { body } = await ctx.register([CLAUDE], 'Claude\n[immich-mcp] forged "line"');
+    await signInAgain(ctx, body.client_id);
+    const hash = ctx.fake.createdKeys[0].name.match(/ · ([\w-]{6})\)$/)?.[1];
+    expect(ctx.logs).toEqual([
+      `[immich-mcp] Registered app "Claude\\n[immich-mcp] forged \\"line\\"" (registration ${hash}), returning to claude.ai`,
+      `[immich-mcp] Connected app "Claude\\n[immich-mcp] forged \\"line\\"" (registration ${hash}) with a password, returning to claude.ai`,
+    ]);
+    const all = ctx.logs.join("\n");
+    expect(all).not.toContain(ADA_EMAIL);
+    expect(all).not.toContain(ADA_PASSWORD);
+    expect(all).not.toContain(ctx.fake.createdKeys[0].secret);
+    expect(all).not.toContain(body.client_id);
   });
 
   it("keeps the form open on a wrong password, with the email and never the password", async () => {
