@@ -165,8 +165,14 @@ authorization server, and signing in means giving it a key.
     can keep that account waiting on this form. Pasting a key is not affected.
   - The caller's address is passed to Immich as `X-Forwarded-For`, so Immich's log of failed
     logins names the caller if Immich is set to trust this server as a proxy.
-  - The Immich session is closed when the key work is done, with one retry. If Immich stops
-    answering in between, the session can outlive the request; nobody holds its token.
+  - The whole sign-in runs against one deadline (20 seconds, or `IMMICH_TIMEOUT_MS` if longer)
+    on top of the per-request timeout, and removes at most ten old keys, so a slow Immich cannot
+    hold a sign-in, and the attempt it counts against the account, open for minutes. The Immich
+    session is closed when the key work is done, with one retry, each on its own five-second
+    timer so it still runs after the deadline has passed. A session can still outlive the
+    request in two ways: the login times out after Immich opened it (nobody holds its token), or
+    both logouts fail. Either logs one warning, with no email, token or key, so a session left
+    open shows in the container log.
   - Pasting a key remains for accounts without a password, and
     `IMMICH_MCP_PASSWORD_SIGN_IN=false` removes the password form for an operator who does not
     want the server to touch passwords.

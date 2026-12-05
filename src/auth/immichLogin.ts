@@ -4,6 +4,8 @@
  * The password is used for one sign-in and then dropped: it is not stored,
  * logged or returned. The Immich session it opens lives only for this
  * function and is ended before it returns, whether or not the key was made.
+ * The whole flow runs against one deadline, so a slow Immich cannot hold a
+ * sign-in open for longer than that; closing the session gets its own time.
  *
  * This is the one place the server changes anything in Immich, and what it
  * changes is the person's own list of API keys, never the photo library.
@@ -13,9 +15,23 @@ type Fetch = typeof globalThis.fetch;
 
 export interface ImmichLoginOptions {
   baseUrl: string;
+  /** Per request, as for every other Immich call. */
   timeoutMs: number;
+  /** For the whole sign-in, logout aside. Defaults to `SIGN_IN_DEADLINE_MS`, or `timeoutMs` if longer. */
+  deadlineMs?: number;
+  /** For each logout attempt, which runs even after the deadline. Defaults to `LOGOUT_TIMEOUT_MS`. */
+  logoutTimeoutMs?: number;
   fetch?: Fetch;
+  /** Where a session that may still be open is reported. Defaults to `console.warn`. */
+  warn?: (message: string) => void;
 }
+
+/** How long one password sign-in may take, logout aside. */
+export const SIGN_IN_DEADLINE_MS = 20_000;
+/** How long each of the two logout attempts may take. */
+export const LOGOUT_TIMEOUT_MS = 5_000;
+/** Old keys removed per sign-in at most; the rest go on later sign-ins. */
+export const MAX_DELETES = 10;
 
 export interface KeyRequest {
   /** The new key's name. Keys with exactly this name are replaced. */
@@ -52,7 +68,17 @@ export async function createKeyWithPassword(
   clientAddress?: string,
 ): Promise<PasswordSignIn> {
   const fetchImpl = options.fetch ?? globalThis.fetch;
-  const call = (method: string, path: string, session?: string, body?: unknown) =>
+  const warn = options.warn ?? ((message: string) => console.warn(message));
+  const deadline = AbortSignal.timeout(
+    options.deadlineMs ?? Math.max(SIGN_IN_DEADLINE_MS, options.timeoutMs),
+  );
+  const send = (
+    signal: AbortSignal,
+    method: string,
+    path: string,
+    session?: string,
+    body?: unknown,
+  ) =>
     fetchImpl(`${options.baseUrl}/api${path}`, {
       method,
       headers: {
@@ -64,8 +90,16 @@ export async function createKeyWithPassword(
       body: body === undefined ? undefined : JSON.stringify(body),
       // A redirect would carry the password or the session somewhere else.
       redirect: "error",
-      signal: AbortSignal.timeout(options.timeoutMs),
+      signal,
     });
+  const call = (method: string, path: string, session?: string, body?: unknown) =>
+    send(
+      AbortSignal.any([AbortSignal.timeout(options.timeoutMs), deadline]),
+      method,
+      path,
+      session,
+      body,
+    );
   const discard = (response: Response) => response.body?.cancel().catch(() => undefined);
 
   let session: string;
@@ -90,6 +124,13 @@ export async function createKeyWithPassword(
     if (typeof token !== "string" || token === "") return UNREACHABLE;
     session = token;
   } catch {
+    // Immich may have opened a session and not got the token back to us in time.
+    // Nobody holds it, so it cannot be closed; say so, so it can be found.
+    if (deadline.aborted) {
+      warn(
+        "[immich-mcp] Immich did not answer a sign-in in time; it may have left a session open.",
+      );
+    }
     return UNREACHABLE;
   }
 
@@ -113,7 +154,9 @@ export async function createKeyWithPassword(
     try {
       const listed = await call("GET", "/api-keys", session);
       const existing = listed.ok ? ((await listed.json()) as unknown) : await discard(listed);
+      let deletes = 0;
       for (const old of Array.isArray(existing) ? existing : []) {
+        if (deletes >= MAX_DELETES) break;
         const { id, name, createdAt } = old as {
           id?: unknown;
           name?: unknown;
@@ -127,6 +170,7 @@ export async function createKeyWithPassword(
           typeof createdAt === "string" &&
           createdAt < key.expired.before;
         if (replaced || leftover) {
+          deletes++;
           await call("DELETE", `/api-keys/${encodeURIComponent(id)}`, session).then(discard);
         }
       }
@@ -137,8 +181,25 @@ export async function createKeyWithPassword(
   } catch {
     return UNREACHABLE;
   } finally {
-    // The session can do anything the person can, so try twice to close it.
-    const logout = () => call("POST", "/auth/logout", session).then(discard);
-    await logout().catch(() => logout().catch(() => undefined));
+    // The session can do anything the person can, so try twice to close it, each
+    // time on a fresh timer: the deadline may be why we are here.
+    const logout = async () => {
+      const response = await send(
+        AbortSignal.timeout(options.logoutTimeoutMs ?? LOGOUT_TIMEOUT_MS),
+        "POST",
+        "/auth/logout",
+        session,
+      );
+      await discard(response);
+      if (!response.ok) throw new Error(`logout answered ${response.status}`);
+    };
+    // Never the email, the session or a key: only that one may be open.
+    await logout().catch(() =>
+      logout().catch(() =>
+        warn(
+          "[immich-mcp] Could not sign out of Immich after a sign-in; a session may be left open.",
+        ),
+      ),
+    );
   }
 }

@@ -177,8 +177,12 @@ export interface FakeImmich {
   clock: { now: string };
   /** Session tokens that are signed in right now. */
   sessions: Set<string>;
-  /** Overrides the response for one endpoint. */
-  respond(method: string, path: string, response: () => Response | Promise<Response>): void;
+  /** Overrides the response for one endpoint; it gets the request's init, signal included. */
+  respond(
+    method: string,
+    path: string,
+    response: (init?: RequestInit) => Response | Promise<Response>,
+  ): void;
 }
 
 const json = (value: unknown, status = 200) =>
@@ -211,7 +215,7 @@ export function fakeImmich(): FakeImmich {
   const createdKeys: FakeImmich["createdKeys"] = [];
   let serial = 0;
   const clock = { now: "2026-11-21T12:00:00.000Z" };
-  const overrides = new Map<string, () => Response | Promise<Response>>();
+  const overrides = new Map<string, (init?: RequestInit) => Response | Promise<Response>>();
 
   const route = (
     method: string,
@@ -350,7 +354,7 @@ export function fakeImmich(): FakeImmich {
       body,
     });
     const override = overrides.get(`${method} ${url.pathname}`);
-    if (override) return override();
+    if (override) return override(init);
     return route(method, url.pathname, url.searchParams, body, new Headers(init?.headers));
   }) as typeof globalThis.fetch;
 
@@ -366,5 +370,14 @@ export function fakeImmich(): FakeImmich {
     respond: (method, path, response) => overrides.set(`${method} ${path}`, response),
   };
 }
+
+/** A response that never comes: the request hangs until its signal aborts it. */
+export const stall = (init?: RequestInit): Promise<Response> =>
+  new Promise((_, reject) => {
+    const signal = init?.signal;
+    if (!signal) return;
+    if (signal.aborted) reject(signal.reason);
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+  });
 
 export const BASE = "https://photos.example.test";
