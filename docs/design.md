@@ -156,7 +156,10 @@ authorization server, and signing in means giving it a key.
     sign-in never costs a working connection, and no other registration's key is ever removed:
     not the same app on a second computer, and not a stranger's client that calls itself
     "Claude". A client that registers afresh every time leaves keys behind; those are removed
-    once they are older than a sign-in can last (a year).
+    once they are older than a sign-in can last (a year). Ages are compared as instants, not as
+    text, since Immich's timestamp format need not match ours; a key whose age does not parse is
+    kept. The app's name in the key is cut at 40 characters, counted by code point so a letter
+    outside the BMP is never split.
   - Immich sees every attempt as coming from this server and cannot throttle guesses per caller,
     so attempts are counted per account here (five wrong in 15 minutes), on top of the
     per-address budget. An attempt counts from the moment it is sent, not when Immich answers,
