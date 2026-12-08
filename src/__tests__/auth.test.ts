@@ -551,7 +551,9 @@ describe("signing in with an Immich email and password", () => {
     // An hour too new, without fractional seconds; kept either way, and must stay so.
     const recent = new Date(cutoff + 3600_000).toISOString().replace(/\.\d{3}Z$/, "Z");
     const old = [tooOld];
-    const keep = [recent, "not a date"];
+    // An hour too new, written in -12:00, so it sorts before the cutoff as text: must stay.
+    const recentBehind = `${new Date(cutoff + 3600_000 - 12 * 3600_000).toISOString().slice(0, 19)}-12:00`;
+    const keep = [recent, "not a date", recentBehind];
     for (const [i, createdAt] of [...old, ...keep].entries()) {
       ctx.fake.createdKeys.unshift({
         id: `aged-${i}`,
@@ -563,7 +565,13 @@ describe("signing in with an Immich email and password", () => {
     }
     await signInAgain(ctx, body.client_id);
     const left = ctx.fake.createdKeys.map((key) => key.id).filter((id) => id.startsWith("aged"));
-    expect(left).toEqual(["aged-2", "aged-1"]);
+    expect(left).toEqual(["aged-3", "aged-2", "aged-1"]);
+  });
+
+  it("cuts a registered name by character too", async () => {
+    const ctx = setup();
+    const { body } = await ctx.register([CLAUDE], `${"a".repeat(79)}\u{20000}tail`);
+    expect(body.client_name).toBe(`${"a".repeat(79)}\u{20000}`);
   });
 
   it("cuts a long app name by character, never inside a surrogate pair", async () => {

@@ -378,7 +378,7 @@ export function createOAuthServer(options: OAuthServerOptions): OAuthServer {
     }
     const name =
       typeof body.client_name === "string" && body.client_name.trim()
-        ? body.client_name.trim().slice(0, 80)
+        ? Array.from(body.client_name.trim()).slice(0, 80).join("")
         : "An MCP client";
     const record: ClientRecord = { r: uris, n: name };
     return json(

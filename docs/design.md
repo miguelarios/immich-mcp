@@ -159,7 +159,10 @@ authorization server, and signing in means giving it a key.
     once they are older than a sign-in can last (a year). Ages are compared as instants, not as
     text, since Immich's timestamp format need not match ours; a key whose age does not parse is
     kept. The app's name in the key is cut at 40 characters, counted by code point so a letter
-    outside the BMP is never split.
+    outside the BMP is never split (the registered name, cut at 80, likewise). Accepted: an app
+    whose name has such letters in its first 40 characters gets a differently cut key name after
+    this change, so its keys from before are neither replaced nor expired by the server and must
+    be deleted in Immich by hand.
   - Immich sees every attempt as coming from this server and cannot throttle guesses per caller,
     so attempts are counted per account here (five wrong in 15 minutes), on top of the
     per-address budget. An attempt counts from the moment it is sent, not when Immich answers,
