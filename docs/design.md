@@ -165,14 +165,18 @@ authorization server, and signing in means giving it a key.
     can keep that account waiting on this form. Pasting a key is not affected.
   - The caller's address is passed to Immich as `X-Forwarded-For`, so Immich's log of failed
     logins names the caller if Immich is set to trust this server as a proxy.
-  - The whole sign-in runs against one deadline (20 seconds, or `IMMICH_TIMEOUT_MS` if longer)
-    on top of the per-request timeout, and removes at most ten old keys, so a slow Immich cannot
-    hold a sign-in, and the attempt it counts against the account, open for minutes. The Immich
-    session is closed when the key work is done, with one retry, each on its own five-second
-    timer so it still runs after the deadline has passed. A session can still outlive the
-    request in two ways: the login times out after Immich opened it (nobody holds its token), or
-    both logouts fail. Either logs one warning, with no email, token or key, so a session left
-    open shows in the container log.
+  - The Immich side of a password sign-in (login, creating the key, clearing old keys) runs
+    against one deadline on top of the per-request timeout: the larger of 20 seconds and
+    `IMMICH_TIMEOUT_MS`, so 30 seconds by default. A slow Immich then cannot hold a sign-in, and
+    the attempt it counts against the account, open for minutes. The key check that follows, and
+    the logout, are outside it. The key being replaced is always removed; expired leftovers, at
+    most ten per sign-in. The Immich session is closed when the key work is done, with one retry,
+    each on a fresh per-request timer so it still runs after the deadline has passed; a 401
+    there means it is already closed. Something can still outlive the request: a session, when
+    the login is given up on after Immich opened it (nobody holds its token) or both logouts
+    fail; or an unused key, when creating it is given up on after Immich made it (the next
+    sign-in from that registration replaces it). Each logs one warning, with no email, token or
+    key, so it shows in the container log.
   - Pasting a key remains for accounts without a password, and
     `IMMICH_MCP_PASSWORD_SIGN_IN=false` removes the password form for an operator who does not
     want the server to touch passwords.

@@ -19,7 +19,7 @@ export interface ImmichLoginOptions {
   timeoutMs: number;
   /** For the whole sign-in, logout aside. Defaults to `SIGN_IN_DEADLINE_MS`, or `timeoutMs` if longer. */
   deadlineMs?: number;
-  /** For each logout attempt, which runs even after the deadline. Defaults to `LOGOUT_TIMEOUT_MS`. */
+  /** For each logout attempt, which runs even after the deadline. Defaults to `timeoutMs`. */
   logoutTimeoutMs?: number;
   fetch?: Fetch;
   /** Where a session that may still be open is reported. Defaults to `console.warn`. */
@@ -28,9 +28,7 @@ export interface ImmichLoginOptions {
 
 /** How long one password sign-in may take, logout aside. */
 export const SIGN_IN_DEADLINE_MS = 20_000;
-/** How long each of the two logout attempts may take. */
-export const LOGOUT_TIMEOUT_MS = 5_000;
-/** Old keys removed per sign-in at most; the rest go on later sign-ins. */
+/** Expired leftover keys removed per sign-in at most; the rest go on later sign-ins. */
 export const MAX_DELETES = 10;
 
 export interface KeyRequest {
@@ -101,6 +99,9 @@ export async function createKeyWithPassword(
       body,
     );
   const discard = (response: Response) => response.body?.cancel().catch(() => undefined);
+  /** A request this side gave up on: Immich may still have done what it asked. */
+  const timedOut = (err: unknown) =>
+    err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
 
   let session: string;
   try {
@@ -119,14 +120,17 @@ export async function createKeyWithPassword(
       await discard(response);
       return { ok: false, kind: "rejected", message: "Immich did not accept that email address." };
     }
-    if (!response.ok) return UNREACHABLE;
+    if (!response.ok) {
+      await discard(response);
+      return UNREACHABLE;
+    }
     const token = ((await response.json()) as { accessToken?: unknown }).accessToken;
     if (typeof token !== "string" || token === "") return UNREACHABLE;
     session = token;
-  } catch {
+  } catch (err) {
     // Immich may have opened a session and not got the token back to us in time.
     // Nobody holds it, so it cannot be closed; say so, so it can be found.
-    if (deadline.aborted) {
+    if (timedOut(err)) {
       warn(
         "[immich-mcp] Immich did not answer a sign-in in time; it may have left a session open.",
       );
@@ -140,7 +144,10 @@ export async function createKeyWithPassword(
       name: key.name,
       permissions: key.permissions,
     });
-    if (!created.ok) return UNREACHABLE;
+    if (!created.ok) {
+      await discard(created);
+      return UNREACHABLE;
+    }
     const made = (await created.json()) as {
       secret?: unknown;
       id?: unknown;
@@ -154,44 +161,56 @@ export async function createKeyWithPassword(
     try {
       const listed = await call("GET", "/api-keys", session);
       const existing = listed.ok ? ((await listed.json()) as unknown) : await discard(listed);
-      let deletes = 0;
+      const replaced: string[] = [];
+      const leftovers: string[] = [];
       for (const old of Array.isArray(existing) ? existing : []) {
-        if (deletes >= MAX_DELETES) break;
         const { id, name, createdAt } = old as {
           id?: unknown;
           name?: unknown;
           createdAt?: unknown;
         };
         if (typeof id !== "string" || typeof name !== "string" || id === madeId) continue;
-        const replaced = name === key.name && typeof madeId === "string";
-        const leftover =
+        if (name === key.name && typeof madeId === "string") replaced.push(id);
+        else if (
           key.expired !== undefined &&
           name.startsWith(key.expired.prefix) &&
           typeof createdAt === "string" &&
-          createdAt < key.expired.before;
-        if (replaced || leftover) {
-          deletes++;
-          await call("DELETE", `/api-keys/${encodeURIComponent(id)}`, session).then(discard);
+          createdAt < key.expired.before
+        ) {
+          leftovers.push(id);
         }
+      }
+      // The key this sign-in replaces always goes, or its old tokens would keep working;
+      // only the expired leftovers are capped.
+      for (const id of [...replaced, ...leftovers.slice(0, MAX_DELETES)]) {
+        await call("DELETE", `/api-keys/${encodeURIComponent(id)}`, session).then(discard);
       }
     } catch {
       // Keep the key that was just made.
     }
     return { ok: true, apiKey: made.secret };
-  } catch {
+  } catch (err) {
+    // Given up on while Immich may still have made the key: nobody holds it, but the
+    // next sign-in from this registration replaces it. Say so, so it can be found.
+    if (timedOut(err)) {
+      warn("[immich-mcp] Immich did not answer a sign-in in time; it may have left an unused key.");
+    }
     return UNREACHABLE;
   } finally {
     // The session can do anything the person can, so try twice to close it, each
     // time on a fresh timer: the deadline may be why we are here.
     const logout = async () => {
       const response = await send(
-        AbortSignal.timeout(options.logoutTimeoutMs ?? LOGOUT_TIMEOUT_MS),
+        AbortSignal.timeout(options.logoutTimeoutMs ?? options.timeoutMs),
         "POST",
         "/auth/logout",
         session,
       );
       await discard(response);
-      if (!response.ok) throw new Error(`logout answered ${response.status}`);
+      // 401: the session is already gone, which is what we wanted.
+      if (!response.ok && response.status !== 401) {
+        throw new Error(`logout answered ${response.status}`);
+      }
     };
     // Never the email, the session or a key: only that one may be open.
     await logout().catch(() =>

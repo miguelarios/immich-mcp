@@ -15,7 +15,10 @@ function setup() {
   const fake = fakeImmich();
   fake.users.set(EMAIL, PASSWORD);
   const warnings: string[] = [];
-  const signIn = (options: { deadlineMs?: number; logoutTimeoutMs?: number } = {}) =>
+  const signIn = (
+    options: { timeoutMs?: number; deadlineMs?: number; logoutTimeoutMs?: number } = {},
+    key: KeyRequest = KEY,
+  ) =>
     createKeyWithPassword(
       {
         baseUrl: BASE,
@@ -25,7 +28,7 @@ function setup() {
         ...options,
       },
       { email: EMAIL, password: PASSWORD },
-      KEY,
+      key,
     );
   return { fake, warnings, signIn };
 }
@@ -50,7 +53,9 @@ describe("password sign-in against a slow Immich", () => {
     expect(result).toMatchObject({ ok: false, kind: "unreachable" });
     expect(fake.callsTo("POST", "/api/auth/logout")).toHaveLength(1);
     expect(fake.sessions.size).toBe(0);
-    expect(warnings).toEqual([]);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("unused key");
+    expectNoSecrets(fake, warnings[0]);
   });
 
   it("keeps the key it made when only the cleanup runs out of time", async () => {
@@ -69,6 +74,24 @@ describe("password sign-in against a slow Immich", () => {
     expect(await signIn({ deadlineMs: 100 })).toMatchObject({ ok: false, kind: "unreachable" });
     expect(warnings).toHaveLength(1);
     expectNoSecrets(fake, warnings[0]);
+  });
+
+  it("reports a login that ran out its own request timeout before the deadline", async () => {
+    const { fake, warnings, signIn } = setup();
+    fake.respond("POST", "/api/auth/login", stall);
+
+    expect(await signIn({ timeoutMs: 50, deadlineMs: 30_000 })).toMatchObject({ ok: false });
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("session open");
+  });
+
+  it("takes a 401 on logout as already signed out", async () => {
+    const { fake, warnings, signIn } = setup();
+    fake.respond("POST", "/api/auth/logout", () => new Response("gone", { status: 401 }));
+
+    expect((await signIn()).ok).toBe(true);
+    expect(fake.callsTo("POST", "/api/auth/logout")).toHaveLength(1);
+    expect(warnings).toEqual([]);
   });
 
   it("does not report a login Immich refused outright", async () => {
@@ -100,7 +123,9 @@ describe("password sign-in against a slow Immich", () => {
     await signIn({ deadlineMs: 50, logoutTimeoutMs: 50 });
     expect(Date.now() - started).toBeLessThan(2_000);
     expect(fake.callsTo("POST", "/api/auth/logout")).toHaveLength(2);
-    expect(warnings).toHaveLength(1);
+    // One for the key creation it gave up on, one for the session it could not close.
+    expect(warnings).toHaveLength(2);
+    expect(warnings[1]).toContain("session may be left open");
   });
 
   it("is quiet when the logout works", async () => {
@@ -109,20 +134,31 @@ describe("password sign-in against a slow Immich", () => {
     expect(warnings).toEqual([]);
   });
 
-  it(`removes at most ${MAX_DELETES} old keys in one sign-in`, async () => {
+  it(`removes at most ${MAX_DELETES} expired keys per sign-in, and always the replaced one`, async () => {
     const { fake, signIn } = setup();
-    for (let i = 0; i < MAX_DELETES + 5; i++) {
+    const aged = "2020-01-01T00:00:00.000Z";
+    const push = (id: string, name: string, createdAt: string) =>
       fake.createdKeys.push({
-        id: `old-${i}`,
-        name: KEY.name,
-        secret: `old-secret-${i}-0000000000`,
+        id,
+        name,
+        secret: `${id}-secret-0000000000`,
         permissions: CREATED_PERMISSIONS,
-        createdAt: fake.clock.now,
+        createdAt,
       });
-    }
-    expect((await signIn()).ok).toBe(true);
-    expect(fake.calls.filter((call) => call.method === "DELETE")).toHaveLength(MAX_DELETES);
-    // The new key and the five left for next time.
+    for (let i = 0; i < MAX_DELETES + 5; i++)
+      push(`old-${i}`, `Immich MCP (Claude · old${i})`, aged);
+    // Listed after every leftover, so a cap counted in list order would never reach it.
+    push("current", KEY.name, fake.clock.now);
+
+    const key = {
+      ...KEY,
+      expired: { prefix: "Immich MCP (Claude · ", before: "2021-01-01T00:00:00.000Z" },
+    };
+    expect((await signIn({}, key)).ok).toBe(true);
+    const deleted = fake.calls.filter((call) => call.method === "DELETE").map((call) => call.path);
+    expect(deleted).toHaveLength(MAX_DELETES + 1);
+    expect(deleted).toContain("/api/api-keys/current");
+    // The new key and the five leftovers kept for next time.
     expect(fake.createdKeys).toHaveLength(6);
   });
 });
