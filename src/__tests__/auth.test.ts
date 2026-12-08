@@ -425,7 +425,7 @@ describe("signing in with an Immich email and password", () => {
     expect(html).toContain("<summary>Use an API key instead</summary>");
     expect(html).toContain("It is\nnot stored");
     // One connection per registration (#16): the page says a reconnect replaces the earlier one.
-    expect(html).toContain("Connected from Claude before? Connecting again replaces that");
+    expect(html).toContain("Connected from Claude before? If it reuses that connection,");
   });
 
   it("creates a read-only key, signs out of Immich, and connects with that key", async () => {
@@ -573,14 +573,13 @@ describe("signing in with an Immich email and password", () => {
     expect((await refresh(ctx, first, tokens.refresh_token)).status).toBe(200);
   });
 
-  it("logs each registration and connection by app, registration and return host, nothing secret", async () => {
+  it("logs each sign-in by app, registration and return host, nothing secret", async () => {
     const ctx = setup();
-    const { body } = await ctx.register([CLAUDE], 'Claude\n[immich-mcp] forged "line"');
+    const { body } = await ctx.register([CLAUDE], 'Claude\n[immich-mcp] forged "line"\u2028\u202e');
     await signInAgain(ctx, body.client_id);
     const hash = ctx.fake.createdKeys[0].name.match(/ · ([\w-]{6})\)$/)?.[1];
     expect(ctx.logs).toEqual([
-      `[immich-mcp] Registered app "Claude\\n[immich-mcp] forged \\"line\\"" (registration ${hash}), returning to claude.ai`,
-      `[immich-mcp] Connected app "Claude\\n[immich-mcp] forged \\"line\\"" (registration ${hash}) with a password, returning to claude.ai`,
+      `[immich-mcp] Signed in app "Claude\\n[immich-mcp] forged \\"line\\"\\u2028\\u202e" (registration ${hash}) with a password, returning to claude.ai`,
     ]);
     const all = ctx.logs.join("\n");
     expect(all).not.toContain(ADA_EMAIL);

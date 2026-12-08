@@ -148,8 +148,8 @@ answers only a valid token:
   through the same app registration replaces that key, so the earlier connection (a second device
   sharing that registration, say) is asked to sign in again at its next hourly refresh; the page
   says so. Another app's key, or the same app registered separately on another computer, is never
-  touched. The log names each registration and connection as `app "<name>" (registration
-  a1b2c3)`, matching the key's name in Immich's API Keys list. Five wrong passwords make an account wait 15 minutes on this page (not in
+  touched. Each sign-in is logged as `Signed in app "<name>" (registration aB3-x_)`; those six
+  characters also end the key's name in Immich's API Keys list. Five wrong passwords make an account wait 15 minutes on this page (not in
   Immich). Anyone who knows an email can trigger that wait; pasting a key still works meanwhile.
 - **Or no password at all.** The page also accepts a pasted API key, and
   `IMMICH_MCP_PASSWORD_SIGN_IN=false` leaves that as the only way in. A pasted key that can do
