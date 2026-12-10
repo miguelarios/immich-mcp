@@ -152,7 +152,7 @@ describe("password sign-in against a slow Immich", () => {
 
     const key = {
       ...KEY,
-      expired: { prefix: "Immich MCP (Claude · ", before: "2021-01-01T00:00:00.000Z" },
+      expired: { prefix: "Immich MCP (Claude · ", before: Date.parse("2021-01-01T00:00:00.000Z") },
     };
     expect((await signIn({}, key)).ok).toBe(true);
     const deleted = fake.calls.filter((call) => call.method === "DELETE").map((call) => call.path);

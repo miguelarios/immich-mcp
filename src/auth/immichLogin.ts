@@ -37,9 +37,10 @@ export interface KeyRequest {
   permissions: string[];
   /**
    * Keys whose name starts with `prefix` and that were created before `before`
-   * (an ISO instant) are leftovers no sign-in can still be using; they are removed too.
+   * (milliseconds since the epoch) are leftovers no sign-in can still be using;
+   * they are removed too. A key whose `createdAt` does not parse is kept.
    */
-  expired?: { prefix: string; before: string };
+  expired?: { prefix: string; before: number };
 }
 
 export type PasswordSignIn =
@@ -175,7 +176,8 @@ export async function createKeyWithPassword(
           key.expired !== undefined &&
           name.startsWith(key.expired.prefix) &&
           typeof createdAt === "string" &&
-          createdAt < key.expired.before
+          // As instants, not text: Immich's format may differ from ours in offset or digits.
+          Date.parse(createdAt) < key.expired.before
         ) {
           leftovers.push(id);
         }

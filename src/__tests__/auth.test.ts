@@ -539,6 +539,53 @@ describe("signing in with an Immich email and password", () => {
     ]);
   });
 
+  it("compares key ages as instants, whatever format Immich writes them in", async () => {
+    const ctx = setup();
+    const { body } = await ctx.register([CLAUDE], "Claude");
+    // Name this registration's prefix the way the server will.
+    await signInAgain(ctx, body.client_id);
+    const prefix = ctx.fake.createdKeys[0].name.replace(/ · .*/, " · ");
+    const cutoff = ctx.clock.ms - 365 * 24 * 3600_000;
+    // An hour too old, written in +14:00, so it sorts after the cutoff as text.
+    const tooOld = `${new Date(cutoff - 3600_000 + 14 * 3600_000).toISOString().slice(0, 19)}+14:00`;
+    // An hour too new, without fractional seconds; kept either way, and must stay so.
+    const recent = new Date(cutoff + 3600_000).toISOString().replace(/\.\d{3}Z$/, "Z");
+    const old = [tooOld];
+    // An hour too new, written in -12:00, so it sorts before the cutoff as text: must stay.
+    const recentBehind = `${new Date(cutoff + 3600_000 - 12 * 3600_000).toISOString().slice(0, 19)}-12:00`;
+    const keep = [recent, "not a date", recentBehind];
+    for (const [i, createdAt] of [...old, ...keep].entries()) {
+      ctx.fake.createdKeys.unshift({
+        id: `aged-${i}`,
+        name: `${prefix}zzzzz${i})`,
+        secret: `aged-secret-${i}-0000000000`,
+        permissions: CREATED_PERMISSIONS,
+        createdAt,
+      });
+    }
+    await signInAgain(ctx, body.client_id);
+    const left = ctx.fake.createdKeys.map((key) => key.id).filter((id) => id.startsWith("aged"));
+    expect(left).toEqual(["aged-3", "aged-2", "aged-1"]);
+  });
+
+  it("cuts a registered name by character too", async () => {
+    const ctx = setup();
+    const { body } = await ctx.register([CLAUDE], `${"a".repeat(79)}\u{20000}tail`);
+    expect(body.client_name).toBe(`${"a".repeat(79)}\u{20000}`);
+  });
+
+  it("cuts a long app name by character, never inside a surrogate pair", async () => {
+    const ctx = setup();
+    // U+20000 is a letter outside the BMP: two UTF-16 units, at positions 39 and 40.
+    const name = `${"a".repeat(39)}\u{20000}tail`;
+    await signInAgain(ctx, (await ctx.register([CLAUDE], name)).body.client_id);
+    const made = ctx.fake.createdKeys[0].name;
+    expect(made).not.toMatch(
+      /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/,
+    );
+    expect(made).toMatch(/^Immich MCP \(a{39}\u{20000} · [\w-]{6}\)$/u);
+  });
+
   it("keeps the form open on a wrong password, with the email and never the password", async () => {
     const ctx = setup();
     const { response } = await submit(ctx, { password: "wrong password" });
