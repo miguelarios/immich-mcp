@@ -117,6 +117,8 @@ export interface OAuthServerOptions {
   fetch?: typeof globalThis.fetch;
   /** Milliseconds since the epoch; injectable for tests. */
   now?: () => number;
+  /** Where sign-ins are reported. Defaults to `console.error`, like the rest of the log. */
+  log?: (message: string) => void;
 }
 
 export interface OAuthServer {
@@ -214,6 +216,24 @@ export function createOAuthServer(options: OAuthServerOptions): OAuthServer {
   const now = options.now ?? Date.now;
   const seconds = () => Math.floor(now() / 1000);
   const sealer = new Sealer(config.secret);
+  const log = options.log ?? ((message: string) => console.error(message));
+  /**
+   * An app's name for the log: JSON-quoted, and everything outside printable ASCII
+   * escaped, so no line break, control or bidi character can forge or hide a line.
+   */
+  const quoted = (name: string) =>
+    JSON.stringify(name).replace(
+      /[^\x20-\x7e]/g,
+      (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`,
+    );
+  /** Where a redirect URI returns to, for the log: its host and port, never its path or query. */
+  const hostOf = (uri: string) => {
+    try {
+      return new URL(uri).host;
+    } catch {
+      return "(unparsable)";
+    }
+  };
 
   const issuer = config.publicUrl;
   const resource = `${issuer}/mcp`;
@@ -381,9 +401,10 @@ export function createOAuthServer(options: OAuthServerOptions): OAuthServer {
         ? Array.from(body.client_name.trim()).slice(0, 80).join("")
         : "An MCP client";
     const record: ClientRecord = { r: uris, n: name };
+    const clientId = sealer.seal("client", record);
     return json(
       {
-        client_id: sealer.seal("client", record),
+        client_id: clientId,
         client_id_issued_at: seconds(),
         client_name: name,
         redirect_uris: uris,
@@ -551,6 +572,9 @@ export function createOAuthServer(options: OAuthServerOptions): OAuthServer {
       apiKey,
       exp: seconds() + CODE_TTL_S,
     });
+    log(
+      `[immich-mcp] Signed in app ${quoted(signIn.n)} (registration ${signIn.ci.slice(0, 6)}) with ${method === "password" ? "a password" : "a pasted key"}, returning to ${hostOf(signIn.ru)}`,
+    );
     return redirectBack(signIn.ru, { code, state: signIn.st });
   };
 
