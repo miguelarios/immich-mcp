@@ -156,7 +156,13 @@ authorization server, and signing in means giving it a key.
     sign-in never costs a working connection, and no other registration's key is ever removed:
     not the same app on a second computer, and not a stranger's client that calls itself
     "Claude". A client that registers afresh every time leaves keys behind; those are removed
-    once they are older than a sign-in can last (a year).
+    once they are older than a sign-in can last (a year). Ages are compared as instants, not as
+    text, since Immich's timestamp format need not match ours; a key whose age does not parse is
+    kept. The app's name in the key is cut at 40 characters, counted by code point so a letter
+    outside the BMP is never split (the registered name, cut at 80, likewise). Accepted: an app
+    whose name has such letters in its first 40 characters gets a differently cut key name after
+    this change, so its keys from before are neither replaced nor expired by the server and must
+    be deleted in Immich by hand.
   - One connection per registration, on purpose (#16). A registration can sign in more than once
     (a second device, a reconnect from another browser), and the later sign-in replaces the
     earlier key, so the earlier connection fails at its next hourly refresh. A random suffix per
@@ -183,8 +189,18 @@ authorization server, and signing in means giving it a key.
     can keep that account waiting on this form. Pasting a key is not affected.
   - The caller's address is passed to Immich as `X-Forwarded-For`, so Immich's log of failed
     logins names the caller if Immich is set to trust this server as a proxy.
-  - The Immich session is closed when the key work is done, with one retry. If Immich stops
-    answering in between, the session can outlive the request; nobody holds its token.
+  - The Immich side of a password sign-in (login, creating the key, clearing old keys) runs
+    against one deadline on top of the per-request timeout: the larger of 20 seconds and
+    `IMMICH_TIMEOUT_MS`, so 30 seconds by default. A slow Immich then cannot hold a sign-in, and
+    the attempt it counts against the account, open for minutes. The key check that follows, and
+    the logout, are outside it. The key being replaced is always removed; expired leftovers, at
+    most ten per sign-in. The Immich session is closed when the key work is done, with one retry,
+    each on a fresh per-request timer so it still runs after the deadline has passed; a 401
+    there means it is already closed. Something can still outlive the request: a session, when
+    the login is given up on after Immich opened it (nobody holds its token) or both logouts
+    fail; or an unused key, when creating it is given up on after Immich made it (the next
+    sign-in from that registration replaces it). Each logs one warning, with no email, token or
+    key, so it shows in the container log.
   - Pasting a key remains for accounts without a password, and
     `IMMICH_MCP_PASSWORD_SIGN_IN=false` removes the password form for an operator who does not
     want the server to touch passwords.

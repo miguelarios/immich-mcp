@@ -305,13 +305,11 @@ export function createOAuthServer(options: OAuthServerOptions): OAuthServer {
    * registration with the same name (the same app on another computer, or
    * someone else's client calling itself "Claude") never removes it.
    */
-  const keyPrefixFor = (clientName: string) =>
-    `Immich MCP (${
-      clientName
-        .replace(/[^\p{L}\p{N} ._-]/gu, "")
-        .trim()
-        .slice(0, 40) || "app"
-    } · `;
+  const keyPrefixFor = (clientName: string) => {
+    const cleaned = clientName.replace(/[^\p{L}\p{N} ._-]/gu, "").trim();
+    // By code point, not UTF-16 unit, so a character outside the BMP is never cut in half.
+    return `Immich MCP (${Array.from(cleaned).slice(0, 40).join("") || "app"} · `;
+  };
   const keyNameFor = (clientName: string, clientHash: string) =>
     `${keyPrefixFor(clientName)}${clientHash.slice(0, 6)})`;
 
@@ -400,7 +398,7 @@ export function createOAuthServer(options: OAuthServerOptions): OAuthServer {
     }
     const name =
       typeof body.client_name === "string" && body.client_name.trim()
-        ? body.client_name.trim().slice(0, 80)
+        ? Array.from(body.client_name.trim()).slice(0, 80).join("")
         : "An MCP client";
     const record: ClientRecord = { r: uris, n: name };
     const clientId = sealer.seal("client", record);
@@ -538,7 +536,7 @@ export function createOAuthServer(options: OAuthServerOptions): OAuthServer {
           // Older than any sign-in can last, so nothing can still be using it.
           expired: {
             prefix: keyPrefixFor(signIn.n),
-            before: new Date(now() - SIGN_IN_MAX_AGE_S * 1000).toISOString(),
+            before: now() - SIGN_IN_MAX_AGE_S * 1000,
           },
         },
         /^[0-9a-fA-F:.]{3,45}$/.test(address) ? address : undefined,
