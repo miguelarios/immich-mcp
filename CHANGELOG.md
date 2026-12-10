@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.4.2 (2026-12-10)
+
+Sign-in fixes from the security review. Nothing to configure or migrate.
+
+- A password sign-in has an overall time limit: the larger of 20 seconds and `IMMICH_TIMEOUT_MS`
+  (30 seconds by default) for the Immich login and key work. Signing out of Immich still runs
+  after it, on its own timer. When a session or an unused key may have been left behind, one
+  warning is logged, with no email, token or key.
+- Signing in again always removes the key it replaces; expired leftovers are cleared at most ten
+  per sign-in.
+- App names are cut by character, so a name with letters outside the BMP no longer breaks
+  sign-in, and old keys are aged by date rather than as text.
+- The sign-in page says that signing in again from the same app connection replaces the earlier
+  one, and that deleting the key in Immich is the sure way to cut off a device. Separately
+  registered apps, including two instances of the same agent, never replace each other's keys.
+- Each sign-in logs one line: `Signed in app "<name>" (registration <id>)`, where the six
+  characters also end the key's name in Immich.
 ## 0.4.1 (2026-12-03)
 
 The server introduces itself properly in MCP clients.
