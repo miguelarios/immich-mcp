@@ -261,6 +261,20 @@ second factor put in front of Immich's web login later. When that day comes, eit
 form off (`IMMICH_MCP_PASSWORD_SIGN_IN=false`) or put the identity provider in front of this
 page as a step before it.
 
+# Design: event-stream headers leave at once
+
+Node keeps response headers back until the first body write. A 2025-era client's `GET /mcp` stream
+is idle until its first keep-alive, so the client saw no response at all for 15 seconds.
+`writeWebResponse` now flushes the headers of `text/event-stream` replies.
+
+- **Event streams only.** JSON replies, which is what 2026-07-28 calls get, still send headers and
+  first chunk in one write. 2025-era POST replies are event streams too: they cost one or two extra
+  small writes, with no measurable change in total time.
+- **What it does not do.** Calls are not faster. The TypeScript and Python SDK clients open this
+  stream in the background and wait up to 300 seconds for it. It matters to a client or proxy with
+  a header timeout under 15 seconds, and to anyone reading a proxy log or `curl` output.
+- **Upstream needs the same line.** `http.ts` is vendored from pim-core.
+
 # Design: how the server identifies itself
 
 `serverInfo` carries every field MCP's `Implementation` defines: `name`, `title`, `version`,
