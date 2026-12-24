@@ -90,6 +90,37 @@ interface Cached<T> {
 const OCR_CONCURRENCY = 8;
 
 /**
+ * Something derived from a cached list, computed on first use and kept as long as that very
+ * array: a reloaded list is a new array, so it is never answered from an old one. Lists passed
+ * here must not be changed in place.
+ */
+function oncePerList<T, R extends object>(derive: (list: T[]) => R): (list: T[]) => R {
+  const derived = new WeakMap<T[], R>();
+  return (list) => {
+    let value = derived.get(list);
+    if (!value) {
+      value = derive(list);
+      derived.set(list, value);
+    }
+    return value;
+  };
+}
+
+// Folded names by position, and display order as positions, so each costs one array per list.
+const albumKeys = oncePerList((albums: Album[]) => albums.map((album) => fold(album.albumName)));
+const tagKeys = oncePerList((tags: Tag[]) => tags.map((tag) => fold(tag.value)));
+const tagNameKeys = oncePerList((tags: Tag[]) => tags.map((tag) => fold(tag.name)));
+const knownKeys = oncePerList((known: string[]) => known.map((entry) => fold(entry)));
+const albumsNewestFirst = oncePerList((albums: Album[]) =>
+  [...albums.keys()].sort((a, b) =>
+    (albums[b].endDate ?? "").localeCompare(albums[a].endDate ?? ""),
+  ),
+);
+const tagsByPath = oncePerList((tags: Tag[]) =>
+  [...tags.keys()].sort((a, b) => tags[a].value.localeCompare(tags[b].value)),
+);
+
+/**
  * The workflows behind the tools. It turns what a person would say ("photos of
  * Ada at the beach in Cancún, summer 2024") into Immich's filter language —
  * names to ids, places to the exact spelling Immich stored, dates to instants —
@@ -166,14 +197,15 @@ export class PhotoLibrary {
       return { id: value, name: album?.albumName ?? value };
     }
     const wanted = fold(value);
-    const exact = albums.filter((album) => fold(album.albumName) === wanted);
+    const keys = albumKeys(albums);
+    const exact = albums.filter((_, i) => keys[i] === wanted);
     if (exact.length === 1) return { id: exact[0].id, name: exact[0].albumName };
     if (exact.length > 1) {
       throw new InputError(
         `${exact.length} albums are named "${exact[0].albumName}". Pass the album id from list_albums.`,
       );
     }
-    const partial = albums.filter((album) => fold(album.albumName).includes(wanted));
+    const partial = albums.filter((_, i) => keys[i].includes(wanted));
     if (partial.length === 1) return { id: partial[0].id, name: partial[0].albumName };
     if (partial.length > 1) {
       const names = partial.slice(0, 10).map((album) => album.albumName);
@@ -192,11 +224,12 @@ export class PhotoLibrary {
     if (!value) throw new InputError(`${label} cannot be empty.`);
     const known = await this.knownValues(kind);
     const wanted = fold(value);
+    const keys = knownKeys(known);
     // Every stored spelling that folds equal is searched: geocoding and EXIF can
     // store both "Cancún" and "Cancun" for the same place.
-    const exact = known.filter((entry) => fold(entry) === wanted);
+    const exact = known.filter((_, i) => keys[i] === wanted);
     if (exact.length > 0) return exact;
-    const close = known.filter((entry) => fold(entry).includes(wanted)).slice(0, 10);
+    const close = known.filter((_, i) => keys[i].includes(wanted)).slice(0, 10);
     const hint = close.length > 0 ? ` Close matches: ${close.join(", ")}.` : "";
     throw new NotFoundError(`No photos have ${label} "${value}".${hint}`);
   }
@@ -222,11 +255,14 @@ export class PhotoLibrary {
           .map((tag) => tag.value)
           .join(", ")}. Pass the full path.`,
       );
-    for (const candidates of [
-      tags.filter((tag) => fold(tag.value) === wanted),
-      tags.filter((tag) => fold(tag.name) === wanted),
-      tags.filter((tag) => fold(tag.value).includes(wanted)),
+    const keyed = (keys: string[], matches: (key: string) => boolean) =>
+      tags.filter((_, i) => matches(keys[i]));
+    for (const find of [
+      () => keyed(tagKeys(tags), (key) => key === wanted),
+      () => keyed(tagNameKeys(tags), (key) => key === wanted),
+      () => keyed(tagKeys(tags), (key) => key.includes(wanted)),
     ]) {
+      const candidates = find();
       if (candidates.length === 1) return { id: candidates[0].id, name: candidates[0].value };
       if (candidates.length > 1) throw several(candidates);
     }
@@ -560,10 +596,11 @@ export class PhotoLibrary {
   async findAlbums(args: { name?: string; limit: number }) {
     const albums = await this.listAlbums();
     const wanted = args.name?.trim() ? fold(args.name) : undefined;
-    const matching = albums
-      .filter((album) => !wanted || fold(album.albumName).includes(wanted))
-      .sort((a, b) => (b.endDate ?? "").localeCompare(a.endDate ?? ""))
+    const keys = wanted ? albumKeys(albums) : [];
+    const matching = albumsNewestFirst(albums)
+      .filter((i) => !wanted || keys[i].includes(wanted))
       .slice(0, args.limit)
+      .map((i) => albums[i])
       .map((album) => ({
         id: album.id,
         name: album.albumName,
@@ -579,11 +616,12 @@ export class PhotoLibrary {
 
   async findTags(args: { name?: string; limit: number }) {
     const wanted = args.name?.trim() ? fold(args.name) : undefined;
-    const tags = (await this.listTags())
-      .filter((tag) => !wanted || fold(tag.value).includes(wanted))
-      .sort((a, b) => a.value.localeCompare(b.value))
+    const all = await this.listTags();
+    const keys = wanted ? tagKeys(all) : [];
+    const tags = tagsByPath(all)
+      .filter((i) => !wanted || keys[i].includes(wanted))
       .slice(0, args.limit)
-      .map((tag) => ({ id: tag.id, name: tag.value }));
+      .map((i) => ({ id: all[i].id, name: all[i].value }));
     return { tags, count: tags.length };
   }
 
