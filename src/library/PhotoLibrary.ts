@@ -82,8 +82,9 @@ export interface LibraryOptions {
   cacheTtlMs?: number;
 }
 
+/** A list as it was last loaded, or as it is loading right now. */
 interface Cached<T> {
-  value: T;
+  value?: Promise<T>;
   expires: number;
 }
 
@@ -98,8 +99,8 @@ const OCR_CONCURRENCY = 8;
  */
 export class PhotoLibrary {
   private readonly cacheTtlMs: number;
-  private albums?: Cached<Album[]>;
-  private tags?: Cached<Tag[]>;
+  private readonly albums: Cached<Album[]> = { expires: 0 };
+  private readonly tags: Cached<Tag[]> = { expires: 0 };
   private readonly known = new Map<SuggestionType, Cached<string[]>>();
 
   constructor(
@@ -233,20 +234,31 @@ export class PhotoLibrary {
     throw new NotFoundError(`No tag matches "${value}". Call list_tags to see them.`);
   }
 
-  async listAlbums(): Promise<Album[]> {
+  /**
+   * The promise is cached, not its result, so callers that need a list while it
+   * is loading share that one request. A failure reaches all of them and is
+   * forgotten, so the next call asks Immich again.
+   */
+  private cached<T>(cache: Cached<T>, load: () => Promise<T>): Promise<T> {
     const now = Date.now();
-    if (!this.albums || this.albums.expires <= now) {
-      this.albums = { value: await this.client.listAlbums(), expires: now + this.cacheTtlMs };
-    }
-    return this.albums.value;
+    if (cache.value && cache.expires > now) return cache.value;
+    const value = load();
+    cache.value = value;
+    cache.expires = now + this.cacheTtlMs;
+    value.catch(() => {
+      if (cache.value === value) cache.value = undefined;
+    });
+    return value;
   }
 
-  async listTags(): Promise<Tag[]> {
-    const now = Date.now();
-    if (!this.tags || this.tags.expires <= now) {
-      let value: Tag[];
+  listAlbums(): Promise<Album[]> {
+    return this.cached(this.albums, () => this.client.listAlbums());
+  }
+
+  listTags(): Promise<Tag[]> {
+    return this.cached(this.tags, async () => {
       try {
-        value = await this.client.listTags();
+        return await this.client.listTags();
       } catch (err) {
         if (err instanceof ImmichMcpError && err.code === "FORBIDDEN") {
           throw new ImmichMcpError(
@@ -258,18 +270,16 @@ export class PhotoLibrary {
         }
         throw err;
       }
-      this.tags = { value, expires: now + this.cacheTtlMs };
-    }
-    return this.tags.value;
+    });
   }
 
-  private async knownValues(kind: SuggestionType): Promise<string[]> {
-    const now = Date.now();
-    const cached = this.known.get(kind);
-    if (cached && cached.expires > now) return cached.value;
-    const value = (await this.client.suggestions(kind)).filter(Boolean);
-    this.known.set(kind, { value, expires: now + this.cacheTtlMs });
-    return value;
+  private knownValues(kind: SuggestionType): Promise<string[]> {
+    let cache = this.known.get(kind);
+    if (!cache) {
+      cache = { expires: 0 };
+      this.known.set(kind, cache);
+    }
+    return this.cached(cache, async () => (await this.client.suggestions(kind)).filter(Boolean));
   }
 
   /** Builds Immich's `filter` object and reports what each name resolved to. */

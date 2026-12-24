@@ -122,8 +122,17 @@ panel that 0.1 left out.
   `fileName`, `path` and `description` are all optional and combine, since Immich's context
   search takes the same filter object.
 
+- **One load per name list, however many callers need it.** The album, tag, place and camera lists
+  are cached for five minutes, and while one is loading everyone who needs it waits for that
+  request: a search with ten tags reads the tag list once, not ten times. What that saves is
+  mostly Immich's work; with a small library and a fast server the caller sees little difference.
+  A failed load is not cached. Everyone waiting gets its error and the next call asks again. The
+  cost, accepted: one dropped request fails all the calls that were waiting on it.
+
 ### Rejected
 
+- **Serving an expired list while a new one loads.** It would hide the reload, but a search would
+  then miss an album or tag created since, long after the five minutes the cache promises.
 - **`rating` as an exact number.** "My best photos" means at least N; an exact match makes
   "4 or 5 stars" two calls. `unrated` covers the one exact case that matters.
 - **A single `list_filter_values` tool with a `kind` argument.** One more enum to route on, and

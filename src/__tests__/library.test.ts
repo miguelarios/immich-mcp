@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { InputError, NotFoundError } from "../errors.js";
 import { ImmichClient } from "../immich/client.js";
 import { PhotoLibrary, matchingLines, ocrText } from "../library/PhotoLibrary.js";
@@ -141,6 +141,90 @@ describe("resolveAlbum and resolvePlace", () => {
     await expect(library.resolvePlace("country", "Atlantis")).rejects.toThrow(
       'No photos have country "Atlantis".',
     );
+  });
+});
+
+describe("name caches", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("loads the tag list once for a cold search with several tags", async () => {
+    const { library, fake } = setup();
+    const { applied } = await library.buildFilter({
+      tags: ["travel", "travel/2024", "family/2024", "recetas"],
+    });
+    expect(applied.tags).toHaveLength(4);
+    expect(fake.callsTo("GET", "/api/tags")).toHaveLength(1);
+  });
+
+  it("shares one load per list between parallel searches", async () => {
+    const { library, fake } = setup();
+    const filters = { album: "trip", place: { city: "zurich" }, camera: { make: "apple" } };
+    await Promise.all(Array.from({ length: 10 }, () => library.buildFilter(filters)));
+    expect(fake.callsTo("GET", "/api/albums")).toHaveLength(1);
+    const kinds = fake.callsTo("GET", "/api/search/suggestions").map((c) => c.search.get("type"));
+    expect(kinds.sort()).toEqual(["camera-make", "city"]);
+  });
+
+  it("gives every waiter the error, then loads afresh and caches again", async () => {
+    const { library, fake } = setup();
+    let failures = 1;
+    fake.respond("GET", "/api/albums", () =>
+      failures-- > 0 ? Response.json({ message: "boom" }, { status: 500 }) : Response.json(ALBUMS),
+    );
+    // A waiter that retries the moment it sees the error must not get the failed load back.
+    const retried = library.listAlbums().catch(() => library.listAlbums());
+    const failed = await Promise.allSettled([library.listAlbums(), library.listAlbums()]);
+    for (const result of failed) {
+      expect(result).toMatchObject({ status: "rejected", reason: { code: "UPSTREAM_ERROR" } });
+    }
+    const list = await retried;
+    expect(list).toHaveLength(ALBUMS.length);
+    expect(await library.listAlbums()).toBe(list);
+    expect(fake.callsTo("GET", "/api/albums")).toHaveLength(2);
+  });
+
+  it("recovers from a dropped connection on a place list", async () => {
+    const { library, fake } = setup();
+    let failures = 1;
+    fake.respond("GET", "/api/search/suggestions", () => {
+      if (failures-- > 0) throw new TypeError("fetch failed");
+      return Response.json(["Zürich"]);
+    });
+    const search = () => library.resolvePlace("city", "zurich");
+    const failed = await Promise.allSettled([search(), search()]);
+    for (const result of failed) {
+      expect(result).toMatchObject({ status: "rejected", reason: { code: "CONNECTION_FAILED" } });
+    }
+    await expect(search()).resolves.toEqual(["Zürich"]);
+    expect(fake.callsTo("GET", "/api/search/suggestions")).toHaveLength(2);
+  });
+
+  it("tells every waiter how to fix a key that cannot read tags, and does not remember it", async () => {
+    const { library, fake } = setup();
+    fake.apiKeys.set("k", READ_PERMISSIONS);
+    const failed = await Promise.allSettled([library.listTags(), library.listTags()]);
+    for (const result of failed) {
+      expect(result).toMatchObject({ status: "rejected", reason: { code: "FORBIDDEN" } });
+      expect(String((result as PromiseRejectedResult).reason)).toContain("lacks tag.read");
+    }
+    expect(fake.callsTo("GET", "/api/tags")).toHaveLength(1);
+    fake.apiKeys.set("k", [...READ_PERMISSIONS, "tag.read"]);
+    await expect(library.listTags()).resolves.toHaveLength(TAGS.length);
+  });
+
+  it("keeps the same array for five minutes from the start of the load, then loads once", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const { library, fake } = setup();
+    const first = await library.listTags();
+    vi.setSystemTime(Date.now() + 5 * 60_000 - 1);
+    expect(await library.listTags()).toBe(first);
+    vi.setSystemTime(Date.now() + 1);
+    const [a, b] = await Promise.all([library.listTags(), library.listTags()]);
+    expect(a).not.toBe(first);
+    expect(b).toBe(a);
+    expect(fake.callsTo("GET", "/api/tags")).toHaveLength(2);
   });
 });
 
