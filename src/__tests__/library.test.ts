@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { InputError, NotFoundError } from "../errors.js";
 import { ImmichClient } from "../immich/client.js";
 import { PhotoLibrary, matchingLines, ocrText } from "../library/PhotoLibrary.js";
@@ -11,7 +11,9 @@ import {
   OCR,
   READ_PERMISSIONS,
   TAGS,
+  asset,
   fakeImmich,
+  stall,
 } from "./fakeImmich.js";
 
 function setup(timeZone = "America/Chicago") {
@@ -452,6 +454,129 @@ describe("summaries and details", () => {
     await expect(
       library.searchByText({ text: "receipt", limit: 5, includeText: true }),
     ).rejects.toMatchObject({ code: "FORBIDDEN" });
+  });
+});
+
+describe("side lookups that fail", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  /** Shrinks every time limit a hundredfold: a side lookup gets 30 ms, a request 300 ms. */
+  const hurry = () => {
+    const real = AbortSignal.timeout.bind(AbortSignal);
+    return vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => real(ms / 100));
+  };
+  const status = (code: number) => () => Response.json({ message: "no" }, { status: code });
+  const drop = () => {
+    throw new TypeError("fetch failed");
+  };
+  const idOf = (i: number) => `10000000-0000-4000-8000-${String(i).padStart(12, "0")}`;
+  const ocrPath = (id: string) => `/api/assets/${id}/ocr`;
+
+  /** A text search with `count` hits, each with a line that matches. */
+  function hits(count: number) {
+    const { fake, library } = setup();
+    const items = Array.from({ length: count }, (_, i) => asset({ id: idOf(i) }));
+    fake.respond("POST", "/api/search/metadata", () =>
+      Response.json({ assets: { total: count, count, items, nextCursor: null } }),
+    );
+    for (const { id } of items) {
+      fake.respond("GET", ocrPath(id), () => Response.json(OCR[IDS.receipt]));
+    }
+    const search = () => library.searchByText({ text: "receipt", limit: 50, includeText: true });
+    const lookups = () => fake.calls.filter((call) => call.path.endsWith("/ocr")).length;
+    return { fake, search, lookups };
+  }
+
+  it("a search answers without the lines of the one photo that failed, and says so", async () => {
+    hurry();
+    for (const failure of [stall, drop, status(500), status(429)]) {
+      const { fake, search } = hits(50);
+      fake.respond("GET", ocrPath(idOf(3)), failure);
+      const { photos } = await search();
+      expect(photos).toHaveLength(50);
+      expect(photos[3].unavailable).toEqual(["matchedText"]);
+      expect(photos[3]).not.toHaveProperty("matchedText");
+      const rest = photos.filter((_, i) => i !== 3);
+      expect(rest.every((p) => p.matchedText?.length === 1 && !p.unavailable)).toBe(true);
+    }
+  });
+
+  it("gives up on the rest when Immich answers none of them", async () => {
+    hurry();
+    const { fake, search, lookups } = hits(50);
+    for (let i = 0; i < 50; i++) fake.respond("GET", ocrPath(idOf(i)), stall);
+    const { photos } = await search();
+    expect(photos.every((p) => p.unavailable && !p.matchedText)).toBe(true);
+    expect(lookups()).toBe(8);
+  });
+
+  it("starts no lookup once their shared time is spent", async () => {
+    const { fake, search, lookups } = hits(50);
+    fake.respond("GET", ocrPath(idOf(7)), () => {
+      const later = Date.now() + 10_000;
+      vi.spyOn(Date, "now").mockReturnValue(later);
+      return Response.json(OCR[IDS.receipt]);
+    });
+    const { photos } = await search();
+    expect(lookups()).toBe(8);
+    expect(photos.filter((p) => p.matchedText)).toHaveLength(8);
+    expect(photos.filter((p) => p.unavailable)).toHaveLength(42);
+  });
+
+  it("a rejected key ends the call, aborts the lookups in flight and starts no more", async () => {
+    const { fake, search, lookups } = hits(50);
+    let aborted = 0;
+    for (let i = 0; i < 50; i++) {
+      fake.respond("GET", ocrPath(idOf(i)), (init) => {
+        init?.signal?.addEventListener("abort", () => aborted++);
+        return stall(init);
+      });
+    }
+    fake.respond("GET", ocrPath(idOf(7)), status(401));
+    await expect(search()).rejects.toMatchObject({ code: "AUTH_FAILED" });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(aborted).toBe(7);
+    expect(lookups()).toBe(8);
+  });
+
+  it("an answer that is not JSON fails the call rather than reading as unavailable", async () => {
+    const { fake, search } = hits(2);
+    fake.respond("GET", ocrPath(idOf(0)), () => new Response("<html>"));
+    await expect(search()).rejects.toThrow(/JSON/);
+  });
+
+  it("get_photo names the albums or text it could not read", async () => {
+    hurry();
+    for (const failure of [stall, drop, status(503)]) {
+      const { library, fake } = setup();
+      fake.respond("GET", "/api/albums", failure);
+      const noAlbums = await library.getPhoto(IDS.receipt, true);
+      expect(noAlbums).not.toHaveProperty("albums");
+      expect(noAlbums).toMatchObject({ unavailable: ["albums"], text: expect.any(String) });
+
+      fake.respond("GET", ocrPath(IDS.receipt), failure);
+      const neither = await library.getPhoto(IDS.receipt, true);
+      expect(neither).not.toHaveProperty("text");
+      expect(neither.unavailable).toEqual(["albums", "text"]);
+      // Text that was not asked for is not "unavailable".
+      expect((await library.getPhoto(IDS.receipt, false)).unavailable).toEqual(["albums"]);
+    }
+  });
+
+  it("get_photo still fails without the photo itself, and drops its side lookups", async () => {
+    const { library, fake } = setup();
+    let aborted = false;
+    fake.respond("GET", "/api/albums", (init) => {
+      init?.signal?.addEventListener("abort", () => {
+        aborted = true;
+      });
+      return stall(init);
+    });
+    fake.respond("GET", `/api/assets/${IDS.receipt}`, status(500));
+    await expect(library.getPhoto(IDS.receipt, true)).rejects.toMatchObject({
+      code: "UPSTREAM_ERROR",
+    });
+    expect(aborted).toBe(true);
   });
 });
 

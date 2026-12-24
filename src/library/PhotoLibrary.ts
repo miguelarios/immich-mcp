@@ -75,6 +75,12 @@ export interface AppliedFilters {
   includeArchived?: boolean;
 }
 
+/** A search result with the OCR lines that matched, or a note that they could not be read. */
+export interface TextMatch extends PhotoSummary {
+  matchedText?: string[];
+  unavailable?: "matchedText"[];
+}
+
 export interface LibraryOptions {
   publicUrl: string;
   timeZone: string;
@@ -88,6 +94,13 @@ interface Cached<T> {
 }
 
 const OCR_CONCURRENCY = 8;
+/**
+ * How long one side lookup may take. A limit per lookup, not for all of them: 50
+ * photos on a healthy Immich that takes 500 ms a call need 3.5 s, and lose nothing.
+ */
+const SIDE_LOOKUP_MS = 3_000;
+/** How long the side lookups of one call may take together, however many are slow. */
+const SIDE_LOOKUPS_MS = 10_000;
 
 /**
  * The workflows behind the tools. It turns what a person would say ("photos of
@@ -436,20 +449,20 @@ export class PhotoLibrary {
       withPeople: true,
     });
     const page = response.assets;
-    const photos = page.items.map((asset) => this.summarize(asset));
+    const photos: TextMatch[] = page.items.map((asset) => this.summarize(asset));
     if (args.includeText) {
+      const side = new SideLookups();
       const lines = await mapLimit(page.items, OCR_CONCURRENCY, (asset) =>
-        this.client.getAssetOcr(asset.id).catch(onlyNotFound([] as OcrLine[])),
+        side.read([] as OcrLine[], (signal) => this.client.getAssetOcr(asset.id, signal)),
       );
       photos.forEach((photo, index) => {
-        (photo as PhotoSummary & { matchedText?: string[] }).matchedText = matchingLines(
-          lines[index],
-          text,
-        );
+        const found = lines[index];
+        if (found) photo.matchedText = matchingLines(found, text);
+        else photo.unavailable = ["matchedText"];
       });
     }
     return {
-      photos: photos as (PhotoSummary & { matchedText?: string[] })[],
+      photos,
       count: page.count,
       total: page.total,
       nextCursor: page.nextCursor || null,
@@ -494,11 +507,21 @@ export class PhotoLibrary {
 
   async getPhoto(id: string, includeText: boolean) {
     if (!isUuid(id)) throw new InputError(`"${id}" is not a photo id (a UUID from a search).`);
+    const side = new SideLookups();
     const [asset, albums, ocr] = await Promise.all([
-      this.client.getAsset(id),
-      this.client.getAlbumsForAsset(id).catch(onlyNotFound([] as Album[])),
-      includeText ? this.client.getAssetOcr(id).catch(onlyNotFound([] as OcrLine[])) : undefined,
+      this.client.getAsset(id).catch((err) => {
+        side.stop();
+        throw err;
+      }),
+      side.read([] as Album[], (signal) => this.client.getAlbumsForAsset(id, signal)),
+      includeText
+        ? side.read([] as OcrLine[], (signal) => this.client.getAssetOcr(id, signal))
+        : undefined,
     ]);
+    const unavailable = [
+      ...(albums ? [] : ["albums" as const]),
+      ...(includeText && !ocr ? ["text" as const] : []),
+    ];
     const exif = asset.exifInfo ?? {};
     const camera = [exif.make, exif.model].filter(Boolean).join(" ") || undefined;
     const coordinates =
@@ -519,12 +542,13 @@ export class PhotoLibrary {
       ...(asset.originalMimeType ? { mimeType: asset.originalMimeType } : {}),
       ...(asset.originalPath ? { path: asset.originalPath } : {}),
       ...(typeof exif.rating === "number" ? { rating: exif.rating } : {}),
-      albums: albums.map((album) => album.albumName),
+      ...(albums ? { albums: albums.map((album) => album.albumName) } : {}),
       tags: (asset.tags ?? [])
         .map((tag) => tag.value || tag.name)
         .filter((tag): tag is string => Boolean(tag)),
       isArchived: asset.visibility === "archive",
       ...(ocr ? { text: ocrText(ocr) } : {}),
+      ...(unavailable.length > 0 ? { unavailable } : {}),
     };
   }
 
@@ -632,15 +656,47 @@ export class PhotoLibrary {
 }
 
 /**
- * For side lookups (OCR lines, album membership): a photo with none answers
- * not-found, which means "empty". Anything else (a revoked key, a missing
- * permission, a timeout) must surface rather than read as "no text".
+ * The side lookups of one call (OCR lines, album membership): extras on an answer
+ * that is already complete, so they may not hold it up or fail it for long.
+ *
+ * A photo with none answers not-found, which means "empty". A passing failure (a
+ * timeout, a dropped connection, a 5xx or 429) means "unknown": `undefined`, which
+ * the caller must report as unavailable, never as "no text". Anything else (a
+ * revoked key, a missing permission) must surface, and ends the other lookups.
  */
-function onlyNotFound<T>(fallback: T): (err: unknown) => T {
-  return (err) => {
-    if (err instanceof NotFoundError) return fallback;
-    throw err;
-  };
+class SideLookups {
+  private readonly stopped = new AbortController();
+  private readonly deadline = Date.now() + SIDE_LOOKUPS_MS;
+  private answered = 0;
+
+  /** Aborts the lookups in flight and starts no more. */
+  stop(): void {
+    this.stopped.abort();
+  }
+
+  async read<T>(none: T, lookup: (signal: AbortSignal) => Promise<T>): Promise<T | undefined> {
+    const left = this.deadline - Date.now();
+    if (this.stopped.signal.aborted || left <= 0) return undefined;
+    const answeredBefore = this.answered;
+    try {
+      const limit = AbortSignal.timeout(Math.min(SIDE_LOOKUP_MS, left));
+      const value = await lookup(AbortSignal.any([this.stopped.signal, limit]));
+      this.answered++;
+      return value;
+    } catch (err) {
+      if (err instanceof NotFoundError) {
+        this.answered++;
+        return none;
+      }
+      if (err instanceof ImmichMcpError && err.retryable) {
+        // Not one answer in all that time: Immich is stuck, not this lookup.
+        if (err.code === "TIMEOUT" && this.answered === answeredBefore) this.stop();
+        return undefined;
+      }
+      this.stop();
+      throw err;
+    }
+  }
 }
 
 function pick(person: PersonRef): { id: string; name: string } {

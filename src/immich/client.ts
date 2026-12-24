@@ -49,24 +49,26 @@ export class ImmichClient {
   }
 
   smartSearch(body: SmartSearchRequest): Promise<SearchResponse> {
-    return this.json("POST", "/search/smart", body);
+    return retryDropped(() => this.json("POST", "/search/smart", body));
   }
 
   metadataSearch(body: MetadataSearchRequest): Promise<SearchResponse> {
-    return this.json("POST", "/search/metadata", body);
+    return retryDropped(() => this.json("POST", "/search/metadata", body));
   }
 
   getAsset(id: string): Promise<Asset> {
     return this.json("GET", `/assets/${encodeURIComponent(id)}`);
   }
 
-  getAssetOcr(id: string): Promise<OcrLine[]> {
-    return this.json("GET", `/assets/${encodeURIComponent(id)}/ocr`);
+  getAssetOcr(id: string, signal?: AbortSignal): Promise<OcrLine[]> {
+    const path = `/assets/${encodeURIComponent(id)}/ocr`;
+    return retryDropped(() => this.json("GET", path, undefined, signal));
   }
 
   /** Albums the asset belongs to. */
-  getAlbumsForAsset(assetId: string): Promise<Album[]> {
-    return this.json("GET", `/albums?assetId=${encodeURIComponent(assetId)}`);
+  getAlbumsForAsset(assetId: string, signal?: AbortSignal): Promise<Album[]> {
+    const path = `/albums?assetId=${encodeURIComponent(assetId)}`;
+    return retryDropped(() => this.json("GET", path, undefined, signal));
   }
 
   listAlbums(): Promise<Album[]> {
@@ -122,12 +124,24 @@ export class ImmichClient {
       await response.body?.cancel().catch(() => undefined);
       throw tooBig(declared);
     }
-    return { mimeType, data: await readCapped(response, MAX_IMAGE_BYTES, tooBig) };
+    const data = await readCapped(response, MAX_IMAGE_BYTES, tooBig).catch((err) => {
+      throw err instanceof ImmichMcpError ? err : this.networkError(err);
+    });
+    return { mimeType, data };
   }
 
-  private async json<T>(method: string, path: string, body?: unknown): Promise<T> {
-    const response = await this.request(method, path, body, "application/json");
-    return (await response.json()) as T;
+  private async json<T>(
+    method: string,
+    path: string,
+    body?: unknown,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    const response = await this.request(method, path, body, "application/json", signal);
+    // Read apart from parsing: a connection can also drop halfway through the body.
+    const text = await response.text().catch((err) => {
+      throw this.networkError(err);
+    });
+    return JSON.parse(text) as T;
   }
 
   private async request(
@@ -135,8 +149,10 @@ export class ImmichClient {
     path: string,
     body: unknown,
     accept: string,
+    signal?: AbortSignal,
   ): Promise<Response> {
     const url = `${this.config.baseUrl}/api${path}`;
+    const timeout = AbortSignal.timeout(this.config.timeoutMs);
     let response: Response;
     try {
       response = await this.fetchImpl(url, {
@@ -147,23 +163,51 @@ export class ImmichClient {
           ...(body === undefined ? {} : { "content-type": "application/json" }),
         },
         body: body === undefined ? undefined : JSON.stringify(body),
-        signal: AbortSignal.timeout(this.config.timeoutMs),
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       });
     } catch (err) {
-      const name = err instanceof Error ? err.name : "";
-      if (name === "TimeoutError" || name === "AbortError") {
-        throw new ImmichMcpError(
-          "TIMEOUT",
-          `Immich did not answer within ${this.config.timeoutMs} ms.`,
-          true,
-        );
-      }
-      const cause = err instanceof Error ? err.message : String(err);
-      throw new ImmichMcpError("CONNECTION_FAILED", `Could not reach Immich: ${cause}`, true);
+      throw this.networkError(err);
     }
 
     if (response.ok) return response;
     throw await toHttpError(response);
+  }
+
+  /** What `fetch`, or reading its body, throws when no whole answer arrived. */
+  private networkError(err: unknown): ImmichMcpError {
+    const name = err instanceof Error ? err.name : "";
+    if (name === "TimeoutError" || name === "AbortError") {
+      return new ImmichMcpError(
+        "TIMEOUT",
+        `Immich did not answer within ${this.config.timeoutMs} ms.`,
+        true,
+      );
+    }
+    const message = err instanceof Error ? err.message : String(err);
+    const failure = new ImmichMcpError(
+      "CONNECTION_FAILED",
+      `Could not reach Immich: ${message}`,
+      true,
+    );
+    failure.cause = err;
+    return failure;
+  }
+}
+
+/**
+ * Runs a read again, once, when its connection dropped: a kept-alive connection
+ * that Immich had just closed, or a restart. Never after a timeout, connecting
+ * included, which would double the wait. Only for calls that change nothing;
+ * sign-in, which creates keys, has its own fetch and does not come through here.
+ */
+async function retryDropped<T>(read: () => Promise<T>): Promise<T> {
+  try {
+    return await read();
+  } catch (err) {
+    if (!(err instanceof ImmichMcpError) || err.code !== "CONNECTION_FAILED") throw err;
+    const { code } = ((err.cause as Error | undefined)?.cause ?? {}) as { code?: unknown };
+    if (/TIMEOUT|TIMEDOUT/.test(String(code))) throw err;
+    return read();
   }
 }
 

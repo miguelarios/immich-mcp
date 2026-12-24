@@ -184,6 +184,8 @@ export const PHOTO_TOOLS: ReadonlyArray<ToolDef<PhotoLibrary>> = [
       "Use it when the user remembers what a photo SAYS rather than what it shows. " +
       "Matching tolerates OCR misreadings, and each result carries the lines that matched so you can see why; " +
       "get_photo returns all the text of one photo. Newest first, paged with cursor. " +
+      'A result with unavailable: ["matchedText"] did match, but its lines could not be read this time: ' +
+      "do not say it has no text; get_photo may get them. " +
       "Use search_photos instead when the user describes how the photo looks, and search_photo_metadata for " +
       "its file name or the description someone typed on it in Immich (neither is text in the image).",
     annotations: READ_ONLY,
@@ -280,7 +282,9 @@ export const PHOTO_TOOLS: ReadonlyArray<ToolDef<PhotoLibrary>> = [
     description:
       "Everything known about one photo or video from a search result: when (local and UTC) and where (place and " +
       "coordinates) it was taken, camera and lens, star rating, people, albums, tags, description, file path, and all " +
-      "the text OCR read from it. Use it to answer a question about one photo; to SEE the photo use view_photo.",
+      "the text OCR read from it. Use it to answer a question about one photo; to SEE the photo use view_photo. " +
+      "If unavailable names albums or text, that part could not be read this time: say so rather than that there " +
+      "is none, or call again.",
     annotations: READ_ONLY,
     inputSchema: {
       type: "object",
