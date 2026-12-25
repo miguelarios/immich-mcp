@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { InputError, NotFoundError } from "../errors.js";
 import { ImmichClient } from "../immich/client.js";
+import type { PersonRef } from "../immich/types.js";
 import { PhotoLibrary, matchingLines, ocrText } from "../library/PhotoLibrary.js";
 import { containsPattern, fold } from "../library/text.js";
 import {
@@ -467,6 +468,112 @@ describe("browsing", () => {
     const named = await library.listPeople({ name: "nunez", limit: 1, page: 1 });
     expect(named.people.map((p) => p.name)).toEqual(["José Núñez"]);
     expect(named.nextPage).toBeNull();
+  });
+
+  describe("paging through people", () => {
+    type Face = { name?: string; favorite?: boolean; hidden?: boolean };
+
+    /** `GET /people` as Immich answers it: hidden left out, then favorites, named, the rest. */
+    function peopleLibrary(faces: Face[], edit: (person: PersonRef) => PersonRef = (p) => p) {
+      const sorted = faces
+        .map((face, i) => ({
+          id: `person-${i}`,
+          name: face.name ?? "",
+          isFavorite: face.favorite ?? false,
+          isHidden: face.hidden ?? false,
+        }))
+        .filter((person) => !person.isHidden)
+        .sort(
+          (a, b) =>
+            Number(b.isFavorite) - Number(a.isFavorite) || Number(!a.name) - Number(!b.name),
+        );
+      const fetchPeople = async (input: RequestInfo | URL) => {
+        const { searchParams } = new URL(String(input));
+        expect(searchParams.get("withHidden")).toBe("false");
+        const size = Number(searchParams.get("size"));
+        const skip = (Number(searchParams.get("page")) - 1) * size;
+        return Response.json({
+          total: sorted.length,
+          hidden: 0,
+          hasNextPage: sorted.length > skip + size,
+          people: sorted.slice(skip, skip + size).map(edit),
+        });
+      };
+      const client = new ImmichClient(
+        { baseUrl: BASE, apiKey: "k", timeoutMs: 30_000 },
+        fetchPeople as typeof fetch,
+      );
+      return new PhotoLibrary(client, { publicUrl: "https://share.example.test", timeZone: "UTC" });
+    }
+
+    /** Follows nextPage to the end, as a model does; returns the names on each page. */
+    async function walk(library: PhotoLibrary, limit: number) {
+      const pages: string[][] = [];
+      for (let page: number | null = 1; page !== null; ) {
+        const result = await library.listPeople({ limit, page });
+        pages.push(result.people.map((person) => person.name));
+        page = result.nextPage;
+      }
+      return pages;
+    }
+
+    const named = (n: number, extra: Face = {}): Face[] =>
+      Array.from({ length: n }, (_, i) => ({ name: `Ada ${i}`, ...extra }));
+    const unnamed = (n: number, extra: Face = {}): Face[] =>
+      Array.from({ length: n }, () => ({ ...extra }));
+
+    it("stops at the page where the names end", async () => {
+      const pages = await walk(peopleLibrary([...unnamed(500), ...named(12)]), 5);
+      expect(pages.map((names) => names.length)).toEqual([5, 5, 2]);
+    });
+
+    it("needs one more page when the last name fills a page exactly", async () => {
+      const pages = await walk(peopleLibrary([...named(10), ...unnamed(500)]), 5);
+      expect(pages.map((names) => names.length)).toEqual([5, 5, 0]);
+    });
+
+    it("goes on past unnamed favorites, even a whole page of them", async () => {
+      const faces = [...named(1, { favorite: true }), ...unnamed(9, { favorite: true })];
+      const pages = await walk(peopleLibrary([...faces, ...named(3), ...unnamed(50)]), 4);
+      expect(pages.map((names) => names.length)).toEqual([1, 0, 2, 1]);
+    });
+
+    it("leaves hidden people out without ending early", async () => {
+      const faces = [...named(3, { hidden: true }), ...unnamed(9, { hidden: true }), ...named(6)];
+      const pages = await walk(peopleLibrary([...faces, ...unnamed(50)]), 5);
+      expect(pages.map((names) => names.length)).toEqual([5, 1]);
+    });
+
+    it("follows Immich's own paging when isFavorite is missing", async () => {
+      const library = peopleLibrary([...named(1), ...unnamed(9)], ({ isFavorite: _, ...p }) => p);
+      expect(await walk(library, 5)).toHaveLength(2);
+    });
+
+    it("follows Immich's own paging when a name comes after an unnamed face", async () => {
+      const library = peopleLibrary([...named(2), ...unnamed(8)], (person) =>
+        person.name === "Ada 0" ? { ...person, name: "" } : person,
+      );
+      expect((await library.listPeople({ limit: 5, page: 1 })).nextPage).toBe(2);
+    });
+
+    it("never loses a name, whatever the mix and page size", async () => {
+      let seed = 7;
+      const below = (n: number) => {
+        seed = (seed * 48271) % 2147483647;
+        return seed % n;
+      };
+      for (let round = 0; round < 300; round++) {
+        const [names, favorites] = [below(10), below(10)];
+        const faces = Array.from({ length: below(40) }, (_, i) => ({
+          name: below(10) < names ? `Ada ${i}` : "",
+          favorite: below(10) < favorites,
+          hidden: below(8) === 0,
+        }));
+        const wanted = faces.filter((face) => face.name && !face.hidden).map((face) => face.name);
+        const found = (await walk(peopleLibrary(faces), 1 + below(12))).flat();
+        expect(found.sort()).toEqual(wanted.sort());
+      }
+    });
   });
 
   it("lists albums newest first with links, filtered by name", async () => {

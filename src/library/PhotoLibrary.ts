@@ -553,7 +553,7 @@ export class PhotoLibrary {
     return {
       people: people.map(personEntry),
       count: people.length,
-      nextPage: response.hasNextPage ? args.page + 1 : null,
+      nextPage: response.hasNextPage && !namesEnd(response.people) ? args.page + 1 : null,
     };
   }
 
@@ -645,6 +645,17 @@ function onlyNotFound<T>(fallback: T): (err: unknown) => T {
 
 function pick(person: PersonRef): { id: string; name: string } {
   return { id: person.id, name: person.name };
+}
+
+/**
+ * Whether no named person can follow this page of `GET /people`. Immich sorts favorites first and,
+ * within favorites and within the rest, named before unnamed. So the names end at the first
+ * unnamed person who is not a favorite; an unnamed favorite proves nothing. When the answer
+ * leaves out isFavorite, or a name does follow, that order cannot be relied on.
+ */
+function namesEnd(people: PersonRef[]): boolean {
+  const first = people.findIndex((person) => !person.name && person.isFavorite === false);
+  return first !== -1 && people.slice(first).every((person) => !person.name);
 }
 
 function personEntry(person: PersonRef) {
