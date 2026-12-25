@@ -137,15 +137,6 @@ describe.each<Era>(["legacy", "modern"])("immich-mcp over the wire (%s era)", (e
     expect(fake.callsTo("POST", "/api/search/smart")[0].body.size).toBe(20);
   });
 
-  it("search_photo_text returns the matched lines", async () => {
-    const { client } = await connect(era);
-    const result = await client.callTool({
-      name: "search_photo_text",
-      arguments: { text: "receipt" },
-    });
-    expect((result.structuredContent as any).photos[0].matchedText).toContain("Receipt #4411");
-  });
-
   it("search_photo_metadata gives the real total, or says it could not be counted", async () => {
     const { client, fake } = await connect(era);
     const search = async () =>
@@ -159,6 +150,15 @@ describe.each<Era>(["legacy", "modern"])("immich-mcp over the wire (%s era)", (e
     // `total` stays a number: clients may still hold the schema that requires one.
     expect(refused.total).toBe(4);
     expect(refused.totalNote).toContain("NOT the total");
+  });
+
+  it("search_photo_text returns the matched lines", async () => {
+    const { client } = await connect(era);
+    const result = await client.callTool({
+      name: "search_photo_text",
+      arguments: { text: "receipt" },
+    });
+    expect((result.structuredContent as any).photos[0].matchedText).toContain("Receipt #4411");
   });
 
   it("validates arguments before the handler runs", async () => {

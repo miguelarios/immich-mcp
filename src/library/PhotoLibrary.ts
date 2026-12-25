@@ -88,6 +88,11 @@ interface Cached<T> {
   expires: number;
 }
 
+/** How long a finished search waits for its count, which runs beside it. */
+const COUNT_GRACE_MS = 1_000;
+/** After a count that slow, how long searches do without one, so that not each of them waits. */
+const COUNT_PAUSE_MS = 60_000;
+
 /** The number of matches, or, with a note saying so, the fewest there can be. */
 interface MatchTotal {
   total: number;
@@ -95,8 +100,6 @@ interface MatchTotal {
 }
 
 const OCR_CONCURRENCY = 8;
-/** How long a finished search waits for its count, which runs beside it. */
-const COUNT_GRACE_MS = 1_000;
 
 /**
  * The workflows behind the tools. It turns what a person would say ("photos of
@@ -110,8 +113,9 @@ export class PhotoLibrary {
   private albums?: Cached<Album[]>;
   private tags?: Cached<Tag[]>;
   private readonly known = new Map<SuggestionType, Cached<string[]>>();
-  /** Until when counting is not tried, because Immich refused it to this key. */
+  /** Until when counting is not tried, because Immich refused it to this key or was too slow. */
   private countRefusedUntil = 0;
+  private countPausedUntil = 0;
 
   constructor(
     readonly client: ImmichClient,
@@ -518,13 +522,14 @@ export class PhotoLibrary {
       if (!cursor && !page.nextCursor) return { total: page.items.length };
       const counted = await within(counting, COUNT_GRACE_MS);
       if (typeof counted === "number") return { total: counted };
+      if (counted === undefined) this.countPausedUntil = Date.now() + COUNT_PAUSE_MS;
       const atLeast = page.items.length + (page.nextCursor ? 1 : 0);
       const why =
         counted === "refused"
           ? "This connection's Immich API key cannot count (it lacks asset.statistics). If the user wants a " +
             "number, tell them to reconnect the connector and sign in again, which creates a key that can, " +
             "or to add that permission to their own key."
-          : "Immich did not give a count this time; calling again may.";
+          : "Immich did not give a count this time; calling again later may.";
       return {
         total: atLeast,
         totalNote: `NOT the total: at least ${atLeast} match, the real number is unknown. ${why}`,
@@ -535,8 +540,10 @@ export class PhotoLibrary {
   /** The number of matches, or why there is none. Never rejects: nobody may be waiting. */
   private async count(filter: SearchFilter): Promise<number | "refused" | "failed"> {
     if (this.countRefusedUntil > Date.now()) return "refused";
+    if (this.countPausedUntil > Date.now()) return "failed";
     try {
-      return (await this.client.countAssets(filter)).total;
+      const { total } = await this.client.countAssets(filter);
+      return typeof total === "number" ? total : "failed";
     } catch (err) {
       if (!(err instanceof ImmichMcpError) || err.code !== "FORBIDDEN") return "failed";
       // Not forever: the permission can be added to a key while this server runs.

@@ -144,7 +144,8 @@ a wrong answer, or a hundred photos at a time paged through to count them.
   file extension, there). When the first page has no next one, its own size is the total and the
   count is not waited for.
 - **The search never depends on the count.** Whatever goes wrong with it, the photos go out, at most
-  a second later. `total` then holds the fewest matches the page proves, and `totalNote` says that
+  a second later. After a count that slow, searches do without one for a minute, so a struggling
+  database delays one search and not each of them. `total` then holds the fewest matches the page proves, and `totalNote` says that
   it is not the total and why. `total` stays a required number because clients cache the output
   schema, and a sentence beside it is harder to skip than a flag.
 - **`asset.statistics` is created but not required**, like `tag.read`. It only reads counts. An

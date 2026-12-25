@@ -473,7 +473,7 @@ describe("total", () => {
     expect(fake.callsTo("POST", COUNT)).toHaveLength(2);
   });
 
-  it("holds a finished search for a hung count about a second, no more", async () => {
+  it("holds a finished search for a hung count about a second, and the next ones not at all", async () => {
     const { library, fake } = setup();
     fake.respond("POST", COUNT, stall);
     const start = performance.now();
@@ -481,6 +481,11 @@ describe("total", () => {
     expect(performance.now() - start).toBeLessThan(2_000);
     expect(result.photos[0].matchedText).toContain("Receipt #4411");
     expect(result).toMatchObject({ total: 2, totalNote: expect.stringContaining("NOT the total") });
+    const again = performance.now();
+    const next = await library.searchByMetadata({ limit: 3 });
+    expect(performance.now() - again).toBeLessThan(500);
+    expect(next).toMatchObject({ total: 4, totalNote: expect.stringContaining("NOT the total") });
+    expect(fake.callsTo("POST", COUNT)).toHaveLength(1);
   });
 
   it("reports the search's own error when both requests fail", async () => {

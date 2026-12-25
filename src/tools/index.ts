@@ -182,9 +182,9 @@ export const PHOTO_TOOLS: ReadonlyArray<ToolDef<PhotoLibrary>> = [
       "Find photos by words written IN the image, as read by Immich's OCR: receipts, signs, menus, whiteboards, " +
       'documents, screenshots, labels, license plates. Example: text "check out receipt" or "wifi password". ' +
       "Use it when the user remembers what a photo SAYS rather than what it shows. " +
+      "total is how many match in all, unless totalNote says otherwise. " +
       "Matching tolerates OCR misreadings, and each result carries the lines that matched so you can see why; " +
-      "get_photo returns all the text of one photo. Newest first, paged with cursor; total is how many match in all, " +
-      "unless totalNote says otherwise. " +
+      "get_photo returns all the text of one photo. Newest first, paged with cursor. " +
       "Use search_photos instead when the user describes how the photo looks, and search_photo_metadata for " +
       "its file name or the description someone typed on it in Immich (neither is text in the image).",
     annotations: READ_ONLY,
