@@ -13,7 +13,7 @@ import { PhotoLibrary } from "../library/PhotoLibrary.js";
 import { DESCRIPTION, INSTRUCTIONS, WEBSITE_URL, createServer } from "../main.js";
 import { serveHttp } from "../mcp/tools.js";
 import { PHOTO_TOOLS } from "../tools/index.js";
-import { BASE, IDS, fakeImmich } from "./fakeImmich.js";
+import { BASE, IDS, MATCHES, READ_PERMISSIONS, fakeImmich } from "./fakeImmich.js";
 
 type Era = "legacy" | "modern";
 
@@ -144,6 +144,21 @@ describe.each<Era>(["legacy", "modern"])("immich-mcp over the wire (%s era)", (e
       arguments: { text: "receipt" },
     });
     expect((result.structuredContent as any).photos[0].matchedText).toContain("Receipt #4411");
+  });
+
+  it("search_photo_metadata gives the real total, or says it could not be counted", async () => {
+    const { client, fake } = await connect(era);
+    const search = async () =>
+      (await client.callTool({ name: "search_photo_metadata", arguments: { limit: 1 } }))
+        .structuredContent as any;
+    const counted = await search();
+    expect(counted.total).toBe(MATCHES);
+    expect(counted).not.toHaveProperty("totalNote");
+    fake.apiKeys.set("k", READ_PERMISSIONS);
+    const refused = await search();
+    // `total` stays a number: clients may still hold the schema that requires one.
+    expect(refused.total).toBe(4);
+    expect(refused.totalNote).toContain("NOT the total");
   });
 
   it("validates arguments before the handler runs", async () => {

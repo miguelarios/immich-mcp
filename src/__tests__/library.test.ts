@@ -8,10 +8,12 @@ import {
   ASSETS,
   BASE,
   IDS,
+  MATCHES,
   OCR,
   READ_PERMISSIONS,
   TAGS,
   fakeImmich,
+  stall,
 } from "./fakeImmich.js";
 
 function setup(timeZone = "America/Chicago") {
@@ -372,6 +374,120 @@ describe("searches", () => {
       InputError,
     );
     expect(fake.calls).toHaveLength(0);
+  });
+});
+
+describe("total", () => {
+  const COUNT = "/api/search/statistics";
+  const METADATA = "/api/search/metadata";
+
+  it("is what Immich counts for the very filter that was searched, not the page size", async () => {
+    const { library, fake } = setup();
+    const metadata = await library.searchByMetadata({
+      people: ["ada"],
+      fileName: "IMG",
+      path: "2024",
+      description: "walk",
+      limit: 1,
+    });
+    const text = await library.searchByText({ text: "receipt", limit: 1, includeText: true });
+    for (const result of [metadata, text]) {
+      expect(result.total).toBe(MATCHES);
+      expect(result).not.toHaveProperty("totalNote");
+    }
+    const searched = fake.callsTo("POST", METADATA).map((call) => call.body.filter);
+    expect(fake.callsTo("POST", COUNT).map((call) => call.body)).toEqual(
+      searched.map((filter) => ({ filter })),
+    );
+    expect(searched[1].ocr).toEqual({ matches: "receipt" });
+  });
+
+  it("is counted on a later page too, the last one included", async () => {
+    const { library } = setup();
+    const last = await library.searchByMetadata({ limit: 5, cursor: "c1" });
+    expect(last).toMatchObject({ nextCursor: null, total: MATCHES });
+  });
+
+  it("does not wait for the count when the first page holds everything", async () => {
+    const { library, fake } = setup();
+    fake.respond("POST", COUNT, stall);
+    fake.respond("POST", METADATA, () =>
+      Response.json({
+        assets: {
+          total: 1,
+          count: 1,
+          items: [ASSETS[IDS.beach]],
+          nextPage: null,
+          nextCursor: null,
+        },
+      }),
+    );
+    const start = performance.now();
+    const result = await library.searchByMetadata({ limit: 5 });
+    expect(performance.now() - start).toBeLessThan(500);
+    expect(result.total).toBe(1);
+    expect(result).not.toHaveProperty("totalNote");
+  });
+
+  it("says it is a minimum, and how to fix it, when the key may not count; and asks only once", async () => {
+    const { library, fake } = setup();
+    fake.apiKeys.set("k", READ_PERMISSIONS);
+    for (let i = 0; i < 3; i++) {
+      const result = await library.searchByMetadata({ limit: 3 });
+      expect(result.photos).toHaveLength(3);
+      // Three on the page and a next page: at least four.
+      expect(result.total).toBe(4);
+      expect(result.totalNote).toMatch(/^NOT the total: at least 4 match.*asset\.statistics/);
+    }
+    expect(fake.callsTo("POST", COUNT)).toHaveLength(1);
+  });
+
+  it("counts again some time after a refusal, since a key can be given the permission", async () => {
+    const fake = fakeImmich();
+    const client = new ImmichClient({ baseUrl: BASE, apiKey: "k", timeoutMs: 30_000 }, fake.fetch);
+    const library = new PhotoLibrary(client, { publicUrl: BASE, timeZone: "UTC", cacheTtlMs: 0 });
+    fake.apiKeys.set("k", READ_PERMISSIONS);
+    expect((await library.searchByMetadata({ limit: 3 })).total).toBe(4);
+    fake.apiKeys.set("k", [...READ_PERMISSIONS, "asset.statistics"]);
+    expect((await library.searchByMetadata({ limit: 3 })).total).toBe(MATCHES);
+  });
+
+  it.each<[string, () => Response]>([
+    ["a 500", () => new Response("boom", { status: 500 })],
+    ["an answer without a number", () => Response.json({})],
+    [
+      "a dropped connection",
+      () => {
+        throw new TypeError("fetch failed");
+      },
+    ],
+  ])("never fails the search: %s, and the next call counts again", async (_, answer) => {
+    const { library, fake } = setup();
+    fake.respond("POST", COUNT, answer);
+    for (let i = 0; i < 2; i++) {
+      const result = await library.searchByMetadata({ limit: 3 });
+      expect(result.photos).toHaveLength(3);
+      expect(result.total).toBe(4);
+      expect(result.totalNote).toContain("did not give a count this time");
+    }
+    expect(fake.callsTo("POST", COUNT)).toHaveLength(2);
+  });
+
+  it("holds a finished search for a hung count about a second, no more", async () => {
+    const { library, fake } = setup();
+    fake.respond("POST", COUNT, stall);
+    const start = performance.now();
+    const result = await library.searchByText({ text: "receipt", limit: 1, includeText: true });
+    expect(performance.now() - start).toBeLessThan(2_000);
+    expect(result.photos[0].matchedText).toContain("Receipt #4411");
+    expect(result).toMatchObject({ total: 2, totalNote: expect.stringContaining("NOT the total") });
+  });
+
+  it("reports the search's own error when both requests fail", async () => {
+    const { library, fake } = setup();
+    fake.respond("POST", COUNT, () => new Response("count", { status: 500 }));
+    fake.respond("POST", METADATA, () => new Response("search", { status: 502 }));
+    await expect(library.searchByMetadata({ limit: 3 })).rejects.toThrow("502: search");
   });
 });
 

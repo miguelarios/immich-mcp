@@ -7,6 +7,7 @@ import type {
   AssetVisibility,
   OcrLine,
   PersonRef,
+  SearchAssetPage,
   SearchFilter,
   SearchOrderField,
   SuggestionType,
@@ -87,7 +88,15 @@ interface Cached<T> {
   expires: number;
 }
 
+/** The number of matches, or, with a note saying so, the fewest there can be. */
+interface MatchTotal {
+  total: number;
+  totalNote?: string;
+}
+
 const OCR_CONCURRENCY = 8;
+/** How long a finished search waits for its count, which runs beside it. */
+const COUNT_GRACE_MS = 1_000;
 
 /**
  * The workflows behind the tools. It turns what a person would say ("photos of
@@ -101,6 +110,8 @@ export class PhotoLibrary {
   private albums?: Cached<Album[]>;
   private tags?: Cached<Tag[]>;
   private readonly known = new Map<SuggestionType, Cached<string[]>>();
+  /** Until when counting is not tried, because Immich refused it to this key. */
+  private countRefusedUntil = 0;
 
   constructor(
     readonly client: ImmichClient,
@@ -428,6 +439,7 @@ export class PhotoLibrary {
     if (!text) throw new InputError("text cannot be empty.");
     const { filter, applied } = await this.buildFilter(args);
     filter.ocr = { matches: text };
+    const totalFor = this.countMatches(filter, args.cursor);
     const response = await this.client.metadataSearch({
       size: args.limit,
       cursor: args.cursor,
@@ -451,7 +463,7 @@ export class PhotoLibrary {
     return {
       photos: photos as (PhotoSummary & { matchedText?: string[] })[],
       count: page.count,
-      total: page.total,
+      ...(await totalFor(page)),
       nextCursor: page.nextCursor || null,
       applied,
     };
@@ -471,6 +483,7 @@ export class PhotoLibrary {
     if (args.fileName?.trim()) filter.originalFileName = { like: containsPattern(args.fileName) };
     if (args.path?.trim()) filter.originalPath = { like: containsPattern(args.path) };
     if (args.description?.trim()) filter.description = { like: containsPattern(args.description) };
+    const totalFor = this.countMatches(filter, args.cursor);
     const field: SearchOrderField = "fileCreatedAt";
     const response = await this.client.metadataSearch({
       size: args.limit,
@@ -484,10 +497,52 @@ export class PhotoLibrary {
     return {
       photos: page.items.map((asset) => this.summarize(asset)),
       count: page.count,
-      total: page.total,
+      ...(await totalFor(page)),
       nextCursor: page.nextCursor || null,
       applied,
     };
+  }
+
+  /**
+   * Starts counting what `filter` matches and returns how to get the total for a page of it.
+   * Immich's searches report only the page's own size as `total`, so the count is a request of
+   * its own, sent beside the search. The search never fails because of it, and waits for it
+   * only `COUNT_GRACE_MS`; without a count, `total` is what the page proves and says so.
+   */
+  private countMatches(
+    filter: SearchFilter,
+    cursor: string | undefined,
+  ): (page: SearchAssetPage) => Promise<MatchTotal> {
+    const counting = this.count(filter);
+    return async (page) => {
+      if (!cursor && !page.nextCursor) return { total: page.items.length };
+      const counted = await within(counting, COUNT_GRACE_MS);
+      if (typeof counted === "number") return { total: counted };
+      const atLeast = page.items.length + (page.nextCursor ? 1 : 0);
+      const why =
+        counted === "refused"
+          ? "This connection's Immich API key cannot count (it lacks asset.statistics). If the user wants a " +
+            "number, tell them to reconnect the connector and sign in again, which creates a key that can, " +
+            "or to add that permission to their own key."
+          : "Immich did not give a count this time; calling again may.";
+      return {
+        total: atLeast,
+        totalNote: `NOT the total: at least ${atLeast} match, the real number is unknown. ${why}`,
+      };
+    };
+  }
+
+  /** The number of matches, or why there is none. Never rejects: nobody may be waiting. */
+  private async count(filter: SearchFilter): Promise<number | "refused" | "failed"> {
+    if (this.countRefusedUntil > Date.now()) return "refused";
+    try {
+      return (await this.client.countAssets(filter)).total;
+    } catch (err) {
+      if (!(err instanceof ImmichMcpError) || err.code !== "FORBIDDEN") return "failed";
+      // Not forever: the permission can be added to a key while this server runs.
+      this.countRefusedUntil = Date.now() + this.cacheTtlMs;
+      return "refused";
+    }
   }
 
   // ----- single photo -------------------------------------------------------
@@ -641,6 +696,17 @@ function onlyNotFound<T>(fallback: T): (err: unknown) => T {
     if (err instanceof NotFoundError) return fallback;
     throw err;
   };
+}
+
+/** What `promise`, which must not reject, resolves to within `ms`; `undefined` if it takes longer. */
+function within<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(undefined), ms);
+    promise.then((value) => {
+      clearTimeout(timer);
+      resolve(value);
+    });
+  });
 }
 
 function pick(person: PersonRef): { id: string; name: string } {

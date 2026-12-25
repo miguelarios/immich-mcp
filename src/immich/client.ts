@@ -8,6 +8,7 @@ import type {
   OcrLine,
   PeoplePage,
   PersonRef,
+  SearchFilter,
   SearchResponse,
   SmartSearchRequest,
   SuggestionType,
@@ -54,6 +55,11 @@ export class ImmichClient {
 
   metadataSearch(body: MetadataSearchRequest): Promise<SearchResponse> {
     return this.json("POST", "/search/metadata", body);
+  }
+
+  /** How many assets a filter matches, over all pages. Needs `asset.statistics`. */
+  countAssets(filter: SearchFilter): Promise<{ total: number }> {
+    return this.json("POST", "/search/statistics", { filter });
   }
 
   getAsset(id: string): Promise<Asset> {

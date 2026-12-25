@@ -69,7 +69,7 @@ export interface Asset {
 }
 
 export interface SearchAssetPage {
-  /** For smart search this is the page size, not the size of the result set. */
+  /** How many items are on this page, like `count`; never the number of matches. */
   total: number;
   count: number;
   items: Asset[];
