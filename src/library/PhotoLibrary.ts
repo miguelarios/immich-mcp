@@ -41,6 +41,12 @@ export interface CommonFilters {
   includeArchived?: boolean;
 }
 
+/** Immich's largest page. */
+const COMPANION_PAGE = 1000;
+const COMPANION_MAX_PAGES = 20;
+/** No further page is started after this; one already running still has the request timeout. */
+const COMPANION_BUDGET_MS = 15_000;
+
 export interface PhotoSummary {
   id: string;
   type: "photo" | "video" | "other";
@@ -538,6 +544,72 @@ export class PhotoLibrary {
   }
 
   // ----- browsing -----------------------------------------------------------
+
+  /**
+   * The named people who share photos with one person, most shared first. Immich has no such
+   * count, so it reads that person's photos, newest first, and tallies who else is in them.
+   */
+  async listCompanions(args: { with: string; limit: number; name?: string; page?: number }) {
+    if (args.name !== undefined || (args.page ?? 1) > 1) {
+      throw new InputError("with cannot be combined with name or page.");
+    }
+    const { filter, applied } = await this.buildFilter({ people: [args.with] });
+    // Unlike the old search fields, `filter` leaves trashed items in unless told otherwise.
+    filter.trashedAt = { eq: null };
+    const person = applied.people?.[0] as { id: string; name: string };
+    const giveUpAt = Date.now() + COMPANION_BUDGET_MS;
+    const read = new Set<string>();
+    const shared = new Map<string, { person: PersonRef; photos: number }>();
+    let cursor: string | undefined;
+    let pages = 0;
+    do {
+      const { items, nextCursor } = (
+        await this.client.metadataSearch({
+          size: COMPANION_PAGE,
+          cursor,
+          filter,
+          orderBy: { field: "fileCreatedAt", direction: "desc" },
+          withPeople: true,
+        })
+      ).assets;
+      for (const asset of items) {
+        // A photo uploaded meanwhile shifts the pages, so one can come back twice.
+        if (read.has(asset.id)) continue;
+        read.add(asset.id);
+        // Someone with two faces in a photo still shares one photo.
+        for (const other of new Map((asset.people ?? []).map((ref) => [ref.id, ref])).values()) {
+          if (other.id === person.id.toLowerCase()) {
+            person.name = other.name || person.name;
+          } else if (other.name && !other.isHidden) {
+            const seen = shared.get(other.id);
+            if (seen) seen.photos++;
+            else shared.set(other.id, { person: other, photos: 1 });
+          }
+        }
+      }
+      cursor = nextCursor || undefined;
+    } while (cursor && ++pages < COMPANION_MAX_PAGES && Date.now() < giveUpAt);
+
+    const ranked = [...shared.values()].sort(
+      (a, b) => b.photos - a.photos || a.person.name.localeCompare(b.person.name),
+    );
+    const people = ranked
+      .slice(0, args.limit)
+      .map((entry) => ({ ...personEntry(entry.person), sharedPhotos: entry.photos }));
+    const notes = [
+      cursor &&
+        `Partial: only the newest ${read.size} photos of ${person.name} were read and there are more, so the counts are minimums and people may be missing.`,
+      ranked.length > people.length &&
+        `Only the first ${people.length} of ${ranked.length} people are listed; raise limit for more.`,
+    ].filter(Boolean);
+    return {
+      people,
+      count: people.length,
+      nextPage: null,
+      with: { ...person, photosRead: read.size },
+      ...(notes.length > 0 ? { note: notes.join(" ") } : {}),
+    };
+  }
 
   async listPeople(args: { name?: string; limit: number; page: number }) {
     if (args.name?.trim()) {

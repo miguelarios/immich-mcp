@@ -92,10 +92,13 @@ export const peopleResultSchema = v.object({
       name: v.string(),
       birthDate: v.optional(v.string()),
       isFavorite: v.optional(v.boolean()),
+      sharedPhotos: v.optional(v.number()),
     }),
   ),
   count: v.number(),
   nextPage: v.nullable(v.number()),
+  with: v.optional(v.object({ id: v.string(), name: v.string(), photosRead: v.number() })),
+  note: v.optional(v.string()),
 });
 
 export const albumsResultSchema = v.object({

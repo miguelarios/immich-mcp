@@ -54,6 +54,12 @@ three are parameters of the metadata search (`path` since 0.4), because a model 
 - **Dates are calendar periods in `TZ`, both ends inclusive.** `taken.to: "2024"` means through the
   last instant of 2024 locally (`lt` the next period's start). The `takenAt` filter compares UTC
   instants, so the zone conversion happens here, DST-correct.
+- **`list_people` with `with` counts who shares photos with someone.** Immich has no such count, so
+  the server reads the person's timeline photos (1,000 a page, one page at a time, one page in
+  memory) and tallies the named people. It stops after 20 pages or 15 seconds and then says in
+  `note` that the counts are minimums. An option, not a tool: a tool costs every connection more
+  text. A page that fails fails the call; a retry is cheap and a silent gap is not. The searches'
+  own filters are not offered here until someone needs them.
 - **Default visibility is the timeline.** Without a visibility filter Immich also returns the hidden
   video halves of Live Photos, which look like a duplicate video of every match. Archived items are
   opt-in; locked items are never searched.
