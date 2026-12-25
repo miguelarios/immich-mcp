@@ -557,6 +557,66 @@ export class PhotoLibrary {
     };
   }
 
+  /**
+   * Counts photos per month or year from Immich's timeline, which has the count of every month
+   * in one answer. A month is the one on the clock where the photo was taken.
+   */
+  async countByDate(args: {
+    groupBy: "year" | "month";
+    person?: string;
+    album?: string;
+    tag?: string;
+    favoritesOnly?: boolean;
+    taken?: { from?: string; to?: string };
+  }) {
+    // Months compare as text; padding a bare year makes it reach from January to December.
+    const from = args.taken?.from?.padEnd(7, "-01");
+    const to = args.taken?.to?.padEnd(7, "-12");
+    if (from && to && from > to) {
+      throw new InputError(`from (${args.taken?.from}) must not be after to (${args.taken?.to}).`);
+    }
+    const { applied } = await this.buildFilter({
+      people: args.person ? [args.person] : undefined,
+      album: args.album,
+      tags: args.tag ? [args.tag] : undefined,
+      favoritesOnly: args.favoritesOnly,
+    });
+    const buckets = await this.client.timeBuckets({
+      personId: applied.people?.[0].id,
+      albumId: applied.album?.id,
+      tagId: applied.tags?.[0].id,
+      isFavorite: applied.favoritesOnly ? true : undefined,
+    });
+
+    const counts = new Map<string, number>();
+    let total = 0;
+    for (const { timeBucket, count } of buckets) {
+      const month = timeBucket.slice(0, 7);
+      if ((from && month < from) || (to && month > to)) continue;
+      const period = args.groupBy === "year" ? month.slice(0, 4) : month;
+      counts.set(period, (counts.get(period) ?? 0) + count);
+      total += count;
+    }
+    const periods = [...counts].sort(([a], [b]) => a.localeCompare(b));
+    // Twenty years of months; the newest are kept.
+    const omitted = Math.max(0, periods.length - 240);
+    const [period, count] = periods.reduce(
+      (best, next) => (next[1] > best[1] ? next : best),
+      ["", 0],
+    );
+    return {
+      counts: Object.fromEntries(periods.slice(omitted)),
+      total,
+      ...(period ? { busiest: { period, count } } : {}),
+      ...(omitted > 0
+        ? {
+            countsNote: `${omitted} earlier periods are not listed, though total and busiest include them.`,
+          }
+        : {}),
+      applied: { ...applied, ...(from || to ? { months: { from, to } } : {}) },
+    };
+  }
+
   async findAlbums(args: { name?: string; limit: number }) {
     const albums = await this.listAlbums();
     const wanted = args.name?.trim() ? fold(args.name) : undefined;

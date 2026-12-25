@@ -12,6 +12,7 @@ workflows rather than raw endpoints:
 | `get_photo` | one photo's details and full OCR text | |
 | `view_photo` | the image itself, returned as MCP image content | |
 | `list_people` / `list_albums` / `list_tags` / `list_cameras` | the names the filters accept | |
+| `count_photos_by_date` | how many photos each year or month has, for everything or one person, album or tag | "which month did I photograph Ada most?" |
 
 It is **read-only**: no tool uploads, edits, moves or deletes anything, and every tool is annotated
 `readOnlyHint`.

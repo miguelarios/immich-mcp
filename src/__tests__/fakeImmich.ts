@@ -5,7 +5,7 @@
  * shapes (paths, query strings, filter bodies, headers) are asserted exactly
  * as they would reach a server. Every name and place here is a placeholder.
  */
-import type { Album, Asset, OcrLine, PersonRef, Tag } from "../immich/types.js";
+import type { Album, Asset, OcrLine, PersonRef, Tag, TimeBucket } from "../immich/types.js";
 
 export const IDS = {
   beach: "11111111-1111-4111-8111-111111111111",
@@ -146,6 +146,15 @@ export const TAGS: Tag[] = [
   },
   { id: "73737373-7373-4737-8737-737373737373", name: "2024", value: "Family/2024" },
   { id: "74747474-7474-4747-8747-747474747474", name: "Recetas", value: "Recetas" },
+];
+
+/** Newest first, as Immich answers. */
+export const TIME_BUCKETS: TimeBucket[] = [
+  { timeBucket: "2024-07-01", count: 4 },
+  { timeBucket: "2024-06-01", count: 30 },
+  { timeBucket: "2023-12-01", count: 5 },
+  { timeBucket: "2023-01-01", count: 7 },
+  { timeBucket: "2021-08-01", count: 2 },
 ];
 
 export interface Recorded {
@@ -311,6 +320,13 @@ export function fakeImmich(): FakeImmich {
         return json(values.filter((model) => model.startsWith("iPhone") === apple));
       }
       return json(values);
+    }
+    if (method === "GET" && path === "/api/timeline/buckets") {
+      // As Immich does: other people's photos cannot be combined with favorites.
+      if (search.get("withPartners") === "true" && search.has("isFavorite")) {
+        return json({ message: "Only non-favorited assets can be requested for other users" }, 400);
+      }
+      return json(TIME_BUCKETS);
     }
     if (method === "GET" && path === "/api/tags") {
       const permissions = apiKeys.get(headers.get("x-api-key") ?? "") ?? [];

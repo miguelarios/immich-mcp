@@ -213,6 +213,35 @@ describe.each<Era>(["legacy", "modern"])("immich-mcp over the wire (%s era)", (e
     expect((cameras.structuredContent as any).makes).toEqual(["Apple", "FUJIFILM"]);
   });
 
+  it("count_photos_by_date passes its output schema and refuses what it cannot filter by", async () => {
+    const { client, fake } = await connect(era);
+    const count = (args: Record<string, unknown>) =>
+      client.callTool({ name: "count_photos_by_date", arguments: args });
+    const result = await count({ groupBy: "year", person: "ada", taken: { from: "2023" } });
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toEqual({
+      counts: { "2023": 12, "2024": 34 },
+      total: 46,
+      busiest: { period: "2024", count: 34 },
+      applied: {
+        people: [{ id: IDS.ada, name: "Ada Lovelace" }],
+        months: { from: "2023-01" },
+      },
+    });
+    const sent = fake.calls.length;
+    for (const args of [
+      {},
+      { groupBy: "day" },
+      { groupBy: "year", place: { city: "Texas" } },
+      { groupBy: "year", mediaType: "video" },
+      { groupBy: "month", taken: { from: "2024-06-15" } },
+      { groupBy: "month", taken: { from: "2024-13" } },
+    ]) {
+      expect((await count(args)).isError, JSON.stringify(args)).toBe(true);
+    }
+    expect(fake.calls).toHaveLength(sent);
+  });
+
   it("get_photo for an unknown id is NOT_FOUND", async () => {
     const { client } = await connect(era);
     const result = await client.callTool({ name: "get_photo", arguments: { id: IDS.missing } });

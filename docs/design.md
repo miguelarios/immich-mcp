@@ -30,7 +30,7 @@ three are parameters of the metadata search (`path` since 0.4), because a model 
 - **One `search` tool with a `mode` parameter.** Models pick tools by description; three tools with
   "use this when…, use the sibling for…" descriptions route better than a mode enum, and each can
   have the pagination its endpoint actually supports.
-- **Exposing every endpoint** (timeline buckets, map markers, memories, stacks, faces). Each one is
+- **Exposing every endpoint** (map markers, memories, stacks, faces). Each one is
   a call the model has to learn to chain; none serves retrieval that the three searches don't.
   Add one only when a real request needs it.
 - **Write tools** (favorite, tag, add to album). Out of scope for retrieval; they need confirmation
@@ -38,6 +38,38 @@ three are parameters of the metadata search (`path` since 0.4), because a model 
 - **Depending on `@miguelarios/pim-core`** for the transport. Its `/mcp` subpath is the right code,
   but the package is PIM-namespaced (`PIM_MCP_*` env, `PimError` codes) and pulls ical/timezone
   dependencies. Vendored instead, with a pointer back to upstream.
+
+## Counting photos by date
+
+"How many photos did I take each year" or "which month did I photograph Ada most" took one search
+per period. `count_photos_by_date` answers it from `GET /timeline/buckets`, where Immich returns the
+count of every month at once.
+
+- **Only the filters the timeline has**: one person, one album, one tag, favorites. It has none for
+  place, camera, rating or media type, so the tool does not offer them. A range is whole months,
+  narrowed here, since Immich always answers with all of them.
+- **A month is the one on the clock where the photo was taken**, which is how the app groups its
+  timeline. The searches' `taken` compares instants in `TZ` instead, so a photo taken abroad around
+  midnight at the end of a month can fall in the neighbouring one there.
+- **What counts as a photo follows the searches' defaults**: timeline only (no archived, hidden or
+  locked items), each photo of a stack, and partners' photos when they are shown in the timeline.
+  Immich refuses partners together with favorites, so favorites are the caller's own. A person's
+  count also has photos others put in shared albums. Trashed photos are not counted, whereas a
+  search, whose filter does not mention `trashedAt`, still returns them.
+- **`busiest` is computed here**, because a model picking the largest of 120 numbers can get it
+  wrong. At most 240 periods are listed, newest kept, and a note says when some are left out.
+- **It needs no new permission** (`asset.read`), so connections made before it work.
+- **The endpoint is one Immich marks internal**, unlike the others used here. It is what the app's
+  own timeline loads, and its source takes these filters and counts the same way in 3.2.0 and 3.4.2;
+  still, check it when moving to a new Immich major version.
+
+Rejected:
+
+- **One `POST /search/statistics` per period, sent together by this server.** It takes every filter,
+  but it is one database count per period, needs `asset.statistics`, which keys made by signing in
+  do not have, and needs the first and last year to be known first.
+- **A `groupBy` argument on `search_photo_metadata`.** Most of its filters would have to be refused
+  with it, and it would return numbers in place of photos.
 
 ## Decisions
 
