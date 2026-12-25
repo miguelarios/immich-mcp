@@ -56,6 +56,13 @@ const FILTER_PROPS = {
       to: DATE(
         'Taken on or before the end of this period: "2024" means through December 31, 2024.',
       ),
+      everyYear: {
+        type: "string",
+        pattern: "^\\d{2}(-\\d{2})?(\\.\\.\\d{2}(-\\d{2})?)?$",
+        description:
+          'The same days in every year, month first: a day ("12-25"), a month ("07") or a range ("12-24..01-02"). ' +
+          "One call covers all years up to today; from and to limit them. Lists stay newest first: page on for earlier years.",
+      },
     },
   },
   camera: {

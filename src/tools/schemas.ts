@@ -31,6 +31,9 @@ const appliedSchema = v.object({
       lte: v.optional(v.string()),
     }),
   ),
+  everyYear: v.optional(
+    v.object({ days: v.string(), firstYear: v.number(), lastYear: v.number() }),
+  ),
   cameraMake: v.optional(v.string()),
   cameraModel: v.optional(v.string()),
   lens: v.optional(v.string()),

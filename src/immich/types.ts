@@ -147,6 +147,8 @@ export interface DateFilter {
 }
 
 export interface SearchFilter {
+  /** Alternatives of which at least one must hold, besides every other field here. */
+  or?: { takenAt: DateFilter }[];
   type?: { eq?: AssetType; in?: AssetType[] };
   visibility?: { in: AssetVisibility[] };
   isFavorite?: { eq: boolean };

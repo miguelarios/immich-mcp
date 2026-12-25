@@ -202,6 +202,24 @@ describe.each<Era>(["legacy", "modern"])("immich-mcp over the wire (%s era)", (e
     expect(fake.calls).toHaveLength(before);
   });
 
+  it("takes the same days of every year, and refuses days that are not", async () => {
+    const { client, fake } = await connect(era);
+    const search = (everyYear: string) =>
+      client
+        .callTool({ name: "search_photo_metadata", arguments: { taken: { everyYear } } })
+        .catch((error) => ({ isError: true, structuredContent: undefined, error }));
+    const found = await search("12-24..01-02");
+    expect((found.structuredContent as any).applied.everyYear).toMatchObject({
+      days: "12-24..01-02",
+      firstYear: 1900,
+    });
+    const before = fake.calls.length;
+    for (const bad of ["07/04", "02-30", "07-10..07-04"]) {
+      expect((await search(bad)).isError).toBe(true);
+    }
+    expect(fake.calls).toHaveLength(before);
+  });
+
   it("list_tags and list_cameras pass their output schemas", async () => {
     const { client } = await connect(era);
     const tags = await client.callTool({ name: "list_tags", arguments: { name: "travel" } });

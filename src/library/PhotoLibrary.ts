@@ -15,6 +15,7 @@ import type {
 } from "../immich/types.js";
 import { takenRange, wallClock } from "./dates.js";
 import { containsPattern, fold, isUuid } from "./text.js";
+import { yearlyRanges } from "./yearly.js";
 
 /** The filters every search tool accepts, in the words a model uses. */
 export interface CommonFilters {
@@ -25,7 +26,7 @@ export interface CommonFilters {
   /** Where it was taken. */
   place?: { city?: string; state?: string; country?: string };
   /** When it was taken: calendar periods or timestamps, both ends inclusive. */
-  taken?: { from?: string; to?: string };
+  taken?: { from?: string; to?: string; everyYear?: string };
   /** What it was taken with. */
   camera?: { make?: string; model?: string; lens?: string };
   /** Tag names, paths or ids that must all be on the photo. */
@@ -63,6 +64,8 @@ export interface AppliedFilters {
   state?: string;
   country?: string;
   takenAt?: { gte?: string; lt?: string; lte?: string };
+  /** The days searched in each year, and the first and last year they were searched in. */
+  everyYear?: { days: string; firstYear: number; lastYear: number };
   cameraMake?: string;
   cameraModel?: string;
   lens?: string;
@@ -338,6 +341,12 @@ export class PhotoLibrary {
     if (taken) {
       filter.takenAt = taken;
       applied.takenAt = taken;
+    }
+    const everyYear = filters.taken?.everyYear?.trim();
+    if (everyYear) {
+      const { ranges, ...years } = yearlyRanges(everyYear, taken, this.options.timeZone);
+      filter.or = ranges.map((takenAt) => ({ takenAt }));
+      applied.everyYear = { days: everyYear, ...years };
     }
 
     if (make) {
