@@ -611,8 +611,14 @@ export class PhotoLibrary {
    * back; a tag Immich gave no count for goes without one, and `countNote` says so. Such a tag is
    * never listed as unused.
    */
-  async findTagsWithCounts(args: { name?: string; limit: number; unusedOnly?: boolean }) {
-    const { name, limit, unusedOnly } = args;
+  async findTagsWithCounts(args: {
+    name?: string;
+    limit: number;
+    unusedOnly?: boolean;
+    /** The longest the counting may hold up the names. */
+    totalMs?: number;
+  }) {
+    const { name, limit, unusedOnly, totalMs } = args;
     const { tags } = await this.findTags({
       name,
       limit: unusedOnly ? Number.POSITIVE_INFINITY : limit,
@@ -620,7 +626,7 @@ export class PhotoLibrary {
     const { counts, gone, error } = await countPhotosByTag(
       this.client,
       tags.map((tag) => tag.id),
-      unusedOnly ? { enoughUnused: limit } : {},
+      { totalMs, ...(unusedOnly ? { enoughUnused: limit } : {}) },
     );
     const existing = tags.filter((tag) => !gone.has(tag.id));
     if (unusedOnly && error && counts.size === 0) throw error;

@@ -249,4 +249,16 @@ describe("list_tags over the wire", () => {
     expect((await list({ unusedOnly: true })).count).toBe(2);
     await client.close();
   });
+
+  it("holds up a list narrowed by name for about a second when Immich hangs", async () => {
+    const { client, fake, list } = await connect();
+    fake.respond("GET", BUCKETS, stall);
+    const start = performance.now();
+    const hung = await list({ name: "travel" });
+    expect(performance.now() - start).toBeLessThan(2_000);
+    expect(hung.tags.map((tag: { name: string }) => tag.name)).toEqual(["Travel", "Travel/2024"]);
+    expect(hung.tags[0]).not.toHaveProperty("photoCount");
+    expect(hung.countNote).toContain("NOT zero");
+    await client.close();
+  });
 });

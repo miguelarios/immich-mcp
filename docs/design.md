@@ -125,7 +125,8 @@ panel that 0.1 left out.
   - *Four requests at a time*, because Immich shares ten database connections among everyone.
   - *Unknown is never zero.* A tag that was not counted has no `photoCount`, is never listed as
     unused, and `countNote` says how many there are. A count that takes five seconds is given up
-    together with its quarter of the work, and all counting ends after 25 seconds. Names come back
+    together with its quarter of the work, and all counting ends after 25 seconds, or after one
+    when nobody asked for counts and only `name` was given. Names come back
     whatever happens; `unusedOnly` fails if nothing could be counted. Accepted: a request given
     up on runs until `IMMICH_TIMEOUT_MS`, at most four per call.
   - *A tag deleted since the list was cached is left out*: Immich answers that it is not found.

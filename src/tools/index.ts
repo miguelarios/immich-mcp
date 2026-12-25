@@ -426,10 +426,17 @@ export const PHOTO_TOOLS: ReadonlyArray<ToolDef<PhotoLibrary>> = [
     handler: async (args: TagArgs, library) => {
       try {
         const { name, limit = 200, unusedOnly } = args;
-        const counts = unusedOnly || (args.photoCounts ?? Boolean(name?.trim()));
+        const asked = unusedOnly || args.photoCounts;
+        const counts = asked || (args.photoCounts ?? Boolean(name?.trim()));
         return structured(
           counts
-            ? await library.findTagsWithCounts({ name, limit, unusedOnly })
+            ? await library.findTagsWithCounts({
+                name,
+                limit,
+                unusedOnly,
+                // Nobody asked for these counts, so they may not keep the names waiting.
+                totalMs: asked ? undefined : 1_000,
+              })
             : await library.findTags({ name, limit }),
         );
       } catch (err) {
