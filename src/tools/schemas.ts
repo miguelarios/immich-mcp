@@ -43,13 +43,13 @@ const appliedSchema = v.object({
   includeArchived: v.optional(v.boolean()),
 });
 
-/** Names the fields left out because Immich did not answer for them in time. */
+/** Names the fields Immich did not answer for. Optional, so results still fit the older schema. */
 const unavailableSchema = <const T extends [string, ...string[]]>(fields: T) =>
   v.optional(
     v.pipe(
       v.array(v.picklist(fields)),
       v.description(
-        "Fields that could not be read from Immich this time and are left out: unknown, not empty.",
+        "Fields that could not be read from Immich this time: unknown, even where shown empty.",
       ),
     ),
   );
@@ -94,7 +94,7 @@ export const photoDetailSchema = v.object({
   mimeType: v.optional(v.string()),
   path: v.optional(v.string()),
   rating: v.optional(v.number()),
-  albums: v.optional(v.array(v.string())),
+  albums: v.array(v.string()),
   tags: v.array(v.string()),
   isArchived: v.boolean(),
   text: v.optional(v.string()),

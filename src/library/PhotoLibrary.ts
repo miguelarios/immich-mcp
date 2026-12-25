@@ -94,13 +94,13 @@ interface Cached<T> {
 }
 
 const OCR_CONCURRENCY = 8;
-/**
- * How long one side lookup may take. A limit per lookup, not for all of them: 50
- * photos on a healthy Immich that takes 500 ms a call need 3.5 s, and lose nothing.
- */
+/** A side lookup is never given up sooner than this... */
 const SIDE_LOOKUP_MS = 3_000;
-/** How long the side lookups of one call may take together, however many are slow. */
-const SIDE_LOOKUPS_MS = 10_000;
+/** ...nor before it has taken this many times as long as the slowest one that was answered. */
+const SLOWER_THAN_ANSWERED = 3;
+/** With more than this many waiting at once, it is Immich that stalls, not a lookup. */
+const STUCK_AT_MOST = OCR_CONCURRENCY / 2;
+const SIDE_LOOKUP_TICK_MS = 100;
 
 /**
  * The workflows behind the tools. It turns what a person would say ("photos of
@@ -453,7 +453,7 @@ export class PhotoLibrary {
     if (args.includeText) {
       const side = new SideLookups();
       const lines = await mapLimit(page.items, OCR_CONCURRENCY, (asset) =>
-        side.read([] as OcrLine[], (signal) => this.client.getAssetOcr(asset.id, signal)),
+        side.read([] as OcrLine[], () => this.client.getAssetOcr(asset.id)),
       );
       photos.forEach((photo, index) => {
         const found = lines[index];
@@ -509,14 +509,9 @@ export class PhotoLibrary {
     if (!isUuid(id)) throw new InputError(`"${id}" is not a photo id (a UUID from a search).`);
     const side = new SideLookups();
     const [asset, albums, ocr] = await Promise.all([
-      this.client.getAsset(id).catch((err) => {
-        side.stop();
-        throw err;
-      }),
-      side.read([] as Album[], (signal) => this.client.getAlbumsForAsset(id, signal)),
-      includeText
-        ? side.read([] as OcrLine[], (signal) => this.client.getAssetOcr(id, signal))
-        : undefined,
+      side.timed(this.client.getAsset(id)),
+      side.read([] as Album[], () => this.client.getAlbumsForAsset(id)),
+      includeText ? side.read([] as OcrLine[], () => this.client.getAssetOcr(id)) : undefined,
     ]);
     const unavailable = [
       ...(albums ? [] : ["albums" as const]),
@@ -542,7 +537,8 @@ export class PhotoLibrary {
       ...(asset.originalMimeType ? { mimeType: asset.originalMimeType } : {}),
       ...(asset.originalPath ? { path: asset.originalPath } : {}),
       ...(typeof exif.rating === "number" ? { rating: exif.rating } : {}),
-      ...(albums ? { albums: albums.map((album) => album.albumName) } : {}),
+      // Always present: clients may hold results to a schema they cached, where it is required.
+      albums: (albums ?? []).map((album) => album.albumName),
       tags: (asset.tags ?? [])
         .map((tag) => tag.value || tag.name)
         .filter((tag): tag is string => Boolean(tag)),
@@ -657,46 +653,66 @@ export class PhotoLibrary {
 
 /**
  * The side lookups of one call (OCR lines, album membership): extras on an answer
- * that is already complete, so they may not hold it up or fail it for long.
+ * that is already complete, so one that is stuck or fails may not cost that answer.
  *
  * A photo with none answers not-found, which means "empty". A passing failure (a
  * timeout, a dropped connection, a 5xx or 429) means "unknown": `undefined`, which
  * the caller must report as unavailable, never as "no text". Anything else (a
- * revoked key, a missing permission) must surface, and ends the other lookups.
+ * revoked key, a missing permission) must surface, and no more lookups start.
+ *
+ * Stuck is judged against the other lookups, not the clock alone: on an Immich that is
+ * slow or stalls for most of them, each has the whole request timeout.
  */
 class SideLookups {
-  private readonly stopped = new AbortController();
-  private readonly deadline = Date.now() + SIDE_LOOKUPS_MS;
-  private answered = 0;
+  private answers = 0;
+  private slowestMs = 0;
+  private waiting = 0;
+  private over = false;
 
-  /** Aborts the lookups in flight and starts no more. */
-  stop(): void {
-    this.stopped.abort();
+  /** Notes how long an answer took, as the measure for the others. */
+  async timed<T>(answer: Promise<T>): Promise<T> {
+    const started = Date.now();
+    const value = await answer;
+    this.answers++;
+    this.slowestMs = Math.max(this.slowestMs, Date.now() - started);
+    return value;
   }
 
-  async read<T>(none: T, lookup: (signal: AbortSignal) => Promise<T>): Promise<T | undefined> {
-    const left = this.deadline - Date.now();
-    if (this.stopped.signal.aborted || left <= 0) return undefined;
-    const answeredBefore = this.answered;
+  async read<T>(none: T, lookup: () => Promise<T>): Promise<T | undefined> {
+    if (this.over) return undefined;
+    const before = this.answers;
+    let ticker: NodeJS.Timeout | undefined;
+    const stuck = new Promise<undefined>((resolve) => {
+      // Ticks, not the clock: while this process was busy, an answer may have come in unread.
+      let waited = 0;
+      ticker = setInterval(() => {
+        waited += SIDE_LOOKUP_TICK_MS;
+        if (this.answers === before || this.waiting > STUCK_AT_MOST) return;
+        if (waited < Math.max(SIDE_LOOKUP_MS, SLOWER_THAN_ANSWERED * this.slowestMs)) return;
+        resolve(undefined);
+      }, SIDE_LOOKUP_TICK_MS);
+    });
+    this.waiting++;
     try {
-      const limit = AbortSignal.timeout(Math.min(SIDE_LOOKUP_MS, left));
-      const value = await lookup(AbortSignal.any([this.stopped.signal, limit]));
-      this.answered++;
-      return value;
+      return await Promise.race([this.timed(lookup().catch(onlyNotFound(none))), stuck]);
     } catch (err) {
-      if (err instanceof NotFoundError) {
-        this.answered++;
-        return none;
-      }
-      if (err instanceof ImmichMcpError && err.retryable) {
-        // Not one answer in all that time: Immich is stuck, not this lookup.
-        if (err.code === "TIMEOUT" && this.answered === answeredBefore) this.stop();
-        return undefined;
-      }
-      this.stop();
-      throw err;
+      const passing = err instanceof ImmichMcpError && err.retryable;
+      // After a whole request timeout, the rest might only wait as long again.
+      if (!passing || err.code === "TIMEOUT") this.over = true;
+      if (!passing) throw err;
+      return undefined;
+    } finally {
+      this.waiting--;
+      clearInterval(ticker);
     }
   }
+}
+
+function onlyNotFound<T>(fallback: T): (err: unknown) => T {
+  return (err) => {
+    if (err instanceof NotFoundError) return fallback;
+    throw err;
+  };
 }
 
 function pick(person: PersonRef): { id: string; name: string } {

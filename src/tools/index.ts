@@ -283,8 +283,8 @@ export const PHOTO_TOOLS: ReadonlyArray<ToolDef<PhotoLibrary>> = [
       "Everything known about one photo or video from a search result: when (local and UTC) and where (place and " +
       "coordinates) it was taken, camera and lens, star rating, people, albums, tags, description, file path, and all " +
       "the text OCR read from it. Use it to answer a question about one photo; to SEE the photo use view_photo. " +
-      "If unavailable names albums or text, that part could not be read this time: say so rather than that there " +
-      "is none, or call again.",
+      "If unavailable names albums or text, that part could not be read this time (albums is then empty): say so " +
+      "rather than that there is none, or call again.",
     annotations: READ_ONLY,
     inputSchema: {
       type: "object",

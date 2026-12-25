@@ -157,7 +157,11 @@ describe.each<Era>(["legacy", "modern"])("immich-mcp over the wire (%s era)", (e
     });
     expect((search.structuredContent as any).photos[0].unavailable).toEqual(["matchedText"]);
     const photo = await client.callTool({ name: "get_photo", arguments: { id: IDS.receipt } });
-    expect(photo.structuredContent).toMatchObject({ unavailable: ["albums", "text"] });
+    expect(photo.structuredContent).toMatchObject({ albums: [], unavailable: ["albums", "text"] });
+    // Clients cache the schema: a field it has always required must stay required.
+    const { tools } = await client.listTools();
+    const required = tools.find((tool) => tool.name === "get_photo")?.outputSchema?.required;
+    expect(required).toContain("albums");
   });
 
   it("validates arguments before the handler runs", async () => {

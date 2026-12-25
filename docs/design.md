@@ -288,21 +288,23 @@ after 30 s, and one dropped connection or 500 failed it at once.
 
 ## Decisions
 
-- **A passing failure leaves the field out and names it.** After a timeout, a dropped connection,
-  a 5xx or a 429 the answer goes out with `unavailable: ["matchedText"]` (or `"albums"`,
-  `"text"`), and the field itself is absent. An empty list would read as "in no albums". This is
-  why `albums` is optional in the output schema. A rejected key, a missing permission or anything
-  unexpected still fails the call, and aborts the other lookups.
-- **3 s per lookup, 10 s for all of them.** A total of 3 s would drop good data: 50 hits, 8 at a
-  time, take 3.5 s when Immich needs 500 ms a call. If a lookup times out and no other was answered
-  meanwhile, Immich is stuck rather than slow, and the rest are skipped: 3 s, not 10.
-- **The 10 s are a deadline checked before each lookup, not an `AbortSignal.timeout` of their
-  own.** On Node 22.12 such a signal, held only through `AbortSignal.any`, can be garbage
-  collected and then never fires.
+- **A passing failure is named, not hidden.** After a timeout, a dropped connection, a 5xx or a
+  429 the answer goes out with `unavailable: ["matchedText"]` (or `"albums"`, `"text"`), and
+  `matchedText` or `text` is absent. `albums` stays, empty: the schema has always required it, and
+  a client may check results against a copy it cached. A rejected key, a missing permission or
+  anything unexpected still fails the call.
+- **Stuck means slower than the others, not slow.** A lookup is given up after 3 s, but only if
+  others were answered meanwhile, it has taken three times as long as the slowest of them, and at
+  most 4 of the 8 at a time are waiting. So an Immich that takes 3.5 s for each of 50 lookups, or
+  stalls for some seconds halfway, still delivers every line, as before. When most are stuck they
+  keep the whole request timeout (30 s), and then the answer goes out without them.
+- **Given up is not aborted.** The request runs into its own timeout, as it always did.
 - **One retry, only for a dropped connection,** and only for these lookups and the search POSTs,
   which read. Not after a timeout, which would double the wait, and not in sign-in, which creates
   keys.
 
 ### Rejected
 
+- **A time limit for all lookups together,** or a fixed one for each. Either drops lines that a
+  slow but healthy Immich would have delivered.
 - **More lookups at once.** Immich has a pool of 10 database connections; 8 is already most of it.

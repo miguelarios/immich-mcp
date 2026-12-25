@@ -60,15 +60,13 @@ export class ImmichClient {
     return this.json("GET", `/assets/${encodeURIComponent(id)}`);
   }
 
-  getAssetOcr(id: string, signal?: AbortSignal): Promise<OcrLine[]> {
-    const path = `/assets/${encodeURIComponent(id)}/ocr`;
-    return retryDropped(() => this.json("GET", path, undefined, signal));
+  getAssetOcr(id: string): Promise<OcrLine[]> {
+    return retryDropped(() => this.json("GET", `/assets/${encodeURIComponent(id)}/ocr`));
   }
 
   /** Albums the asset belongs to. */
-  getAlbumsForAsset(assetId: string, signal?: AbortSignal): Promise<Album[]> {
-    const path = `/albums?assetId=${encodeURIComponent(assetId)}`;
-    return retryDropped(() => this.json("GET", path, undefined, signal));
+  getAlbumsForAsset(assetId: string): Promise<Album[]> {
+    return retryDropped(() => this.json("GET", `/albums?assetId=${encodeURIComponent(assetId)}`));
   }
 
   listAlbums(): Promise<Album[]> {
@@ -130,13 +128,8 @@ export class ImmichClient {
     return { mimeType, data };
   }
 
-  private async json<T>(
-    method: string,
-    path: string,
-    body?: unknown,
-    signal?: AbortSignal,
-  ): Promise<T> {
-    const response = await this.request(method, path, body, "application/json", signal);
+  private async json<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const response = await this.request(method, path, body, "application/json");
     // Read apart from parsing: a connection can also drop halfway through the body.
     const text = await response.text().catch((err) => {
       throw this.networkError(err);
@@ -149,10 +142,8 @@ export class ImmichClient {
     path: string,
     body: unknown,
     accept: string,
-    signal?: AbortSignal,
   ): Promise<Response> {
     const url = `${this.config.baseUrl}/api${path}`;
-    const timeout = AbortSignal.timeout(this.config.timeoutMs);
     let response: Response;
     try {
       response = await this.fetchImpl(url, {
@@ -163,7 +154,7 @@ export class ImmichClient {
           ...(body === undefined ? {} : { "content-type": "application/json" }),
         },
         body: body === undefined ? undefined : JSON.stringify(body),
-        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+        signal: AbortSignal.timeout(this.config.timeoutMs),
       });
     } catch (err) {
       throw this.networkError(err);
