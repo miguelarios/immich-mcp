@@ -51,6 +51,11 @@ three are parameters of the metadata search (`path` since 0.4), because a model 
   `/search/suggestions`, because Immich's place filter is exact and case-sensitive ("cancun" finds
   nothing when it stored "Cancún"). Every search returns `applied` so the model can see, and tell
   the user, what it actually searched for.
+- **Two or more people or tags are sent as `{any: [a], all: [a, b]}`.** `all` alone makes Immich
+  count matches for nearly every photo in the library. The extra `any` is implied by `all`, so the
+  result is the same, but the search can start from one person's photos. `{any: [a], all: [b]}` is
+  shorter and equal too, but got slow once Postgres reused its query plans. Known cost: a metadata
+  search for two tags that share thousands of photos gets slower (0.03 to 0.13 s at 150,000 photos).
 - **Dates are calendar periods in `TZ`, both ends inclusive.** `taken.to: "2024"` means through the
   last instant of 2024 locally (`lt` the next period's start). The `takenAt` filter compares UTC
   instants, so the zone conversion happens here, DST-correct.

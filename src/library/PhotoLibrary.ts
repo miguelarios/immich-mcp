@@ -314,7 +314,7 @@ export class PhotoLibrary {
         if (!seen || seen.name === seen.id) byId.set(person.id, person);
       }
       const unique = [...byId.values()];
-      filter.personIds = { all: unique.map((person) => person.id) };
+      filter.personIds = everyId(unique);
       applied.people = unique;
     }
     if (album) {
@@ -355,7 +355,7 @@ export class PhotoLibrary {
 
     if (tags) {
       const unique = [...new Map(tags.map((tag) => [tag.id, tag])).values()];
-      filter.tagIds = { all: unique.map((tag) => tag.id) };
+      filter.tagIds = everyId(unique);
       applied.tags = unique;
     }
     if (filters.untagged) {
@@ -665,6 +665,16 @@ function readingOrder(lines: OcrLine[]): OcrLine[] {
     if (Math.abs(rowA - rowB) > 0.01) return rowA - rowB;
     return Math.min(a.x1, a.x4) - Math.min(b.x1, b.x4);
   });
+}
+
+/**
+ * Photos with every one of these. `any` with one of them changes nothing about
+ * the result; it lets Immich start from that one's photos instead of counting
+ * matches for the whole library.
+ */
+function everyId(items: { id: string }[]): SearchFilter["personIds"] {
+  const ids = items.map((item) => item.id);
+  return ids.length > 1 ? { any: ids.slice(0, 1), all: ids } : { all: ids };
 }
 
 export function ocrText(lines: OcrLine[]): string {
