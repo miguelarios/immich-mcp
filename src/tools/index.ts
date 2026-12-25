@@ -7,6 +7,7 @@ import {
   metadataResultSchema,
   peopleResultSchema,
   photoDetailSchema,
+  placesResultSchema,
   tagsResultSchema,
   textResultSchema,
 } from "./schemas.js";
@@ -36,7 +37,7 @@ const FILTER_PROPS = {
     type: "object",
     additionalProperties: false,
     description:
-      "Where it was taken. Give any of the three; each narrows the others. Spelling, case and accents need not match.",
+      "Where it was taken. Give any of the three; each narrows the others. Spelling, case and accents need not match. Names: list_places.",
     properties: {
       city: NAME('City where it was taken, e.g. "Cancún".'),
       state: NAME('State, province or region where it was taken, e.g. "Texas".'),
@@ -131,6 +132,7 @@ type MetadataArgs = Filters & {
 type PhotoArgs = { id: string; includeText?: boolean };
 type ViewArgs = { id: string; size?: "thumbnail" | "preview" };
 type PeopleArgs = { name?: string; limit?: number; page?: number };
+type PlaceArgs = { country?: string; state?: string; name?: string; limit?: number };
 type AlbumArgs = { name?: string; limit?: number };
 type TagArgs = { name?: string; limit?: number };
 type CameraArgs = { make?: string };
@@ -388,6 +390,42 @@ export const PHOTO_TOOLS: ReadonlyArray<ToolDef<PhotoLibrary>> = [
     handler: async (args: AlbumArgs, library) => {
       try {
         return structured(await library.findAlbums({ name: args.name, limit: args.limit ?? 100 }));
+      } catch (err) {
+        return toolError(err);
+      }
+    },
+  },
+  {
+    name: "list_places",
+    title: "List Places",
+    description:
+      "The countries, states and cities the library has photos from, spelled as recorded: " +
+      '"which countries have we photographed", "which cities in Mexico". Without arguments it lists the countries; ' +
+      "pass country for its states and cities, or state for its cities. " +
+      "Use it instead of paging through a search to collect places, and when a place filter reports no match. " +
+      "Places that only archived photos have are not listed. " +
+      "For the photos taken in a place, use the place filter of any search.",
+    annotations: READ_ONLY,
+    inputSchema: {
+      type: "object",
+      properties: {
+        country: NAME('Only states and cities in this country, e.g. "Mexico".'),
+        state: NAME('Only cities in this state, province or region, e.g. "Texas".'),
+        name: NAME(
+          "Part of a place name. Without country or state it looks through all countries, states and cities.",
+        ),
+        limit: {
+          ...LIMIT(500, 200),
+          description:
+            "How many countries, states and cities to list, of each (1-500). Default 200.",
+        },
+      },
+      additionalProperties: false,
+    },
+    outputSchema: placesResultSchema,
+    handler: async (args: PlaceArgs, library) => {
+      try {
+        return structured(await library.listPlaces({ ...args, limit: args.limit ?? 200 }));
       } catch (err) {
         return toolError(err);
       }

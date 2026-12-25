@@ -9,6 +9,7 @@ import type {
   PersonRef,
   SearchFilter,
   SearchOrderField,
+  SuggestionScope,
   SuggestionType,
   Tag,
   ThumbnailSize,
@@ -205,6 +206,16 @@ export class PhotoLibrary {
     return this.resolveKnown(kind, kind, ref);
   }
 
+  /** As resolvePlace, but a name that matches nothing is answered with what would. */
+  private async placeOrHint(kind: PlaceKind, ref: string): Promise<string[]> {
+    try {
+      return await this.resolvePlace(kind, ref);
+    } catch (err) {
+      if (!(err instanceof NotFoundError)) throw err;
+      throw new NotFoundError(err.message + placeHint(kind, await this.knownValues(kind)));
+    }
+  }
+
   /** A tag by id, full path ("Travel/2024") or, when only one tag ends in it, its last part. */
   async resolveTag(ref: string): Promise<{ id: string; name: string }> {
     const value = ref.trim();
@@ -294,9 +305,9 @@ export class PhotoLibrary {
         ? Promise.all(filters.people.map((ref) => this.resolvePerson(ref)))
         : undefined,
       filters.album ? this.resolveAlbum(filters.album) : undefined,
-      place.city ? this.resolvePlace("city", place.city) : undefined,
-      place.state ? this.resolvePlace("state", place.state) : undefined,
-      place.country ? this.resolvePlace("country", place.country) : undefined,
+      place.city ? this.placeOrHint("city", place.city) : undefined,
+      place.state ? this.placeOrHint("state", place.state) : undefined,
+      place.country ? this.placeOrHint("country", place.country) : undefined,
       camera.make ? this.resolveKnown("camera-make", "camera make", camera.make) : undefined,
       camera.model ? this.resolveKnown("camera-model", "camera model", camera.model) : undefined,
       camera.lens ? this.resolveKnown("camera-lens-model", "lens", camera.lens) : undefined,
@@ -577,6 +588,75 @@ export class PhotoLibrary {
     return { albums: matching, count: matching.length };
   }
 
+  /**
+   * The places the library has photos from. Without `country` or `state` that is the
+   * countries (with `name`, any place it matches); with them, the states and cities inside.
+   */
+  async listPlaces(args: { country?: string; state?: string; name?: string; limit: number }) {
+    const name = args.name?.trim() ? fold(args.name) : undefined;
+    if (args.state?.trim() === "") throw new InputError("state cannot be empty.");
+    const country =
+      args.country === undefined ? undefined : await this.placeOrHint("country", args.country);
+    const inCountry: SuggestionScope[] | undefined = country?.map((entry) => ({ country: entry }));
+    const lists: { countries?: string[]; states?: string[]; cities?: string[] } = {};
+    if (args.state) {
+      const scopes = inCountry ?? [{}];
+      const states = inCountry
+        ? await this.placesWithin("state", inCountry)
+        : await this.knownValues("state");
+      const wanted = fold(args.state);
+      const state = states.filter((entry) => fold(entry) === wanted);
+      if (state.length === 0) {
+        const where = country ? ` in ${country.join(" / ")}` : "";
+        throw new NotFoundError(
+          `No photos have state "${args.state.trim()}"${where}.${placeHint("state", states, where)}`,
+        );
+      }
+      lists.cities = await this.placesWithin(
+        "city",
+        scopes.flatMap((scope) => state.map((entry) => ({ ...scope, state: entry }))),
+      );
+    } else if (inCountry) {
+      [lists.states, lists.cities] = await Promise.all([
+        this.placesWithin("state", inCountry),
+        this.placesWithin("city", inCountry),
+      ]);
+    } else if (name) {
+      [lists.countries, lists.states, lists.cities] = await Promise.all([
+        this.knownValues("country"),
+        this.knownValues("state"),
+        this.knownValues("city"),
+      ]);
+    } else {
+      lists.countries = await this.knownValues("country");
+    }
+
+    const shown: typeof lists = {};
+    const totals: { countries?: number; states?: number; cities?: number } = {};
+    const cut: string[] = [];
+    for (const kind of ["countries", "states", "cities"] as const) {
+      const matching = lists[kind]?.filter((entry) => !name || fold(entry).includes(name));
+      if (!matching) continue;
+      shown[kind] = [...matching].sort(byName).slice(0, args.limit);
+      totals[kind] = matching.length;
+      if (matching.length > args.limit) cut.push(`${args.limit} of ${matching.length} ${kind}`);
+    }
+    return {
+      ...shown,
+      totals,
+      ...(cut.length > 0
+        ? {
+            note: `Not complete: lists ${cut.join(" and ")}. Narrow with country, state or name, or raise limit (at most 500).`,
+          }
+        : {}),
+    };
+  }
+
+  private async placesWithin(kind: "state" | "city", scopes: SuggestionScope[]): Promise<string[]> {
+    const lists = await Promise.all(scopes.map((scope) => this.client.suggestions(kind, scope)));
+    return [...new Set(lists.flat().filter(Boolean))];
+  }
+
   async findTags(args: { name?: string; limit: number }) {
     const wanted = args.name?.trim() ? fold(args.name) : undefined;
     const tags = (await this.listTags())
@@ -689,6 +769,22 @@ export function matchingLines(lines: OcrLine[], query: string, max = 5): string[
     return words.some((word) => folded.includes(word));
   });
   return hits.slice(0, max);
+}
+
+/** A place name that matches nothing is answered with all there are, when they are this few. */
+const PLACES_IN_ERROR = 50;
+type PlaceKind = "city" | "state" | "country";
+const byName = new Intl.Collator().compare;
+
+/** What to try after a place name that matched nothing: every name there is, or where to see them. */
+function placeHint(kind: PlaceKind, known: string[], where = ""): string {
+  if (known.length === 0) return ` No photos have any ${kind}${where}.`;
+  if (known.length <= PLACES_IN_ERROR) {
+    return ` Every ${kind}${where} with photos: ${[...known].sort(byName).join(", ")}.`;
+  }
+  return kind === "country"
+    ? " Call list_places to see the countries."
+    : " Call list_places with a country to see its states and cities.";
 }
 
 async function mapLimit<T, R>(

@@ -99,12 +99,25 @@ panel that 0.1 left out.
      extra call.
   2. *Candidates in the error.* An unknown or ambiguous value fails with the close matches, so
      one retry usually lands.
-  3. *List tools* (`list_people`, `list_albums`, `list_tags`, `list_cameras`) for browsing, or
-     when the user asks "what tags do I have".
+  3. *List tools* (`list_people`, `list_albums`, `list_places`, `list_tags`, `list_cameras`) for
+     browsing, or when the user asks "what tags do I have".
 - **Not enums in the schema.** A schema can carry an `enum`, and the tool list is served per
   connection, so each person's people and tags could be written into it. But those lists run to
   hundreds, the tool list is sent on every connection and cached as shared, and it would be
   stale the moment a tag is added. Enums are used for the closed sets (`mediaType`, `sort`).
+- **`list_places` lists where photos were taken.** "Which countries have we photographed" otherwise
+  means paging through every photo. It asks `GET /search/suggestions`, which narrows states by
+  country and cities by country and state, needs only `asset.read`, and behaves the same from
+  3.2.0 to 3.4.2.
+  - Immich answers from the timeline, partners' photos shown in it included. Places that only
+    archived, hidden or trashed photos have are left out, and the place filter does not know them
+    either, `includeArchived` or not.
+  - `totals` says how many there are, and a note says when the list is cut.
+  - A place filter that matches nothing names every place of that kind when there are at most 50,
+    and points to `list_places` otherwise. Close matches alone mislead: "UK" is part of "Ukraine".
+    Aliases are not guessed ("USA" is not turned into "United States"): the model knows them, and
+    needs only the list to pick from.
+  - No photo counts. Immich has no request that counts places.
 - **Camera and tag names fail rather than guess.** "iphone" matches several models; the search
   refuses and names them, as with people and places. Tags match a full path first, then a last
   part if only one tag ends in it.
