@@ -46,8 +46,20 @@ export const MCP_HTTP_PATH = "/mcp";
 /** Liveness probe for container health checks. Touches no upstream service. */
 export const HEALTH_PATH = "/healthz";
 
-/** With sign-in on, one caller holds at most this many 2025-era sessions; the oldest is closed. */
+/**
+ * With sign-in on, one caller keeps this many 2025-era sessions. Past that, the ones unused for
+ * {@link SESSION_IN_USE_MS} are closed, oldest first.
+ */
 const MAX_SESSIONS_PER_CALLER = 20;
+
+/**
+ * A session used this recently may still have a call running, or be about to make its first: some
+ * clients open one per call, so closing it would fail a call.
+ */
+const SESSION_IN_USE_MS = 2 * 60_000;
+
+/** The most sessions one caller holds, in use or not. This bounds the memory. */
+const MAX_BUSY_SESSIONS_PER_CALLER = 100;
 
 /** A 2025-era session idle this long is closed; the client re-initializes. */
 const DEFAULT_SESSION_IDLE_MS = 30 * 60_000;
@@ -179,7 +191,13 @@ export function createHttpHandler(
         if (options.auth) {
           // A Map iterates in insertion order, so the first match is the oldest.
           const mine = [...sessions].filter(([, session]) => session.owner === owner);
-          if (mine.length >= MAX_SESSIONS_PER_CALLER) closeSession(mine[0][0]);
+          const cutoff = Date.now() - SESSION_IN_USE_MS;
+          const unused = mine.filter(([, session]) => session.lastSeen < cutoff);
+          const excess = Math.max(0, mine.length + 1 - MAX_SESSIONS_PER_CALLER);
+          for (const [id] of unused.slice(0, excess)) closeSession(id);
+          if (mine.length - Math.min(excess, unused.length) >= MAX_BUSY_SESSIONS_PER_CALLER) {
+            closeSession(mine[0][0]);
+          }
         }
         sessions.set(id, { transport, lastSeen: Date.now(), owner });
       },
