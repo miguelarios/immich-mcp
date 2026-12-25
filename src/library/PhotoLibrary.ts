@@ -705,19 +705,6 @@ function onlyNotFound<T>(fallback: T): (err: unknown) => T {
   };
 }
 
-/** Immich refused the key: asking again gets the same answer. */
-function isRefusal(err: unknown): boolean {
-  return ["AUTH_FAILED", "FORBIDDEN"].includes(toImmichError(err).code);
-}
-
-/** What `request` answers or, if it was lost, what `other` does. After a timeout nobody waits on. */
-function answerOr<T>(request: Promise<T>, other: Promise<T>): Promise<T> {
-  return request.catch((err) => {
-    if (isRefusal(err) || toImmichError(err).code === "TIMEOUT") throw err;
-    return other;
-  });
-}
-
 function pick(person: PersonRef): { id: string; name: string } {
   return { id: person.id, name: person.name };
 }
@@ -729,6 +716,19 @@ function personEntry(person: PersonRef) {
     ...(person.birthDate ? { birthDate: person.birthDate } : {}),
     ...(person.isFavorite ? { isFavorite: true } : {}),
   };
+}
+
+/** Immich refused the key: asking again gets the same answer. */
+function isRefusal(err: unknown): boolean {
+  return ["AUTH_FAILED", "FORBIDDEN"].includes(toImmichError(err).code);
+}
+
+/** What `request` answers or, if it was lost, what `other` does. After a timeout nobody waits on. */
+function answerOr<T>(request: Promise<T>, other: Promise<T>): Promise<T> {
+  return request.catch((err) => {
+    if (isRefusal(err) || toImmichError(err).code === "TIMEOUT") throw err;
+    return other;
+  });
 }
 
 /** OCR lines in reading order: top to bottom, then left to right. */
