@@ -89,6 +89,23 @@ export class ImmichClient {
     return this.json("GET", `/search/suggestions?${query}`);
   }
 
+  /**
+   * How many timeline assets carry a tag or one nested under it, trashed ones left out. Summed
+   * over the timeline's months, because this needs only `asset.read` and `tag.read`, where
+   * `/search/statistics` needs a permission that keys made by signing in may lack.
+   */
+  async countTimelineAssets(tagId: string): Promise<number> {
+    const query = new URLSearchParams({ tagId, visibility: "timeline" });
+    const months = await this.json<{ count: number }[]>("GET", `/timeline/buckets?${query}`);
+    const total = Array.isArray(months)
+      ? months.reduce((sum, month) => sum + month.count, 0)
+      : Number.NaN;
+    if (!Number.isInteger(total)) {
+      throw new ImmichMcpError("UPSTREAM_ERROR", "Immich answered a tag's count without numbers.");
+    }
+    return total;
+  }
+
   /** Every tag of the key's owner. Needs `tag.read`. */
   listTags(): Promise<Tag[]> {
     return this.json("GET", "/tags");

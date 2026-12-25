@@ -132,7 +132,7 @@ type PhotoArgs = { id: string; includeText?: boolean };
 type ViewArgs = { id: string; size?: "thumbnail" | "preview" };
 type PeopleArgs = { name?: string; limit?: number; page?: number };
 type AlbumArgs = { name?: string; limit?: number };
-type TagArgs = { name?: string; limit?: number };
+type TagArgs = { name?: string; limit?: number; photoCounts?: boolean; unusedOnly?: boolean };
 type CameraArgs = { make?: string };
 
 export const PHOTO_TOOLS: ReadonlyArray<ToolDef<PhotoLibrary>> = [
@@ -398,12 +398,26 @@ export const PHOTO_TOOLS: ReadonlyArray<ToolDef<PhotoLibrary>> = [
     title: "List Tags",
     description:
       'The tags in the library, as full paths (a nested tag reads "Travel/2024"). Pass name to filter. ' +
-      "Use a tag's name or path as the tags filter of any search, when that filter reports no match or several.",
+      "Use a tag's name or path as the tags filter of any search, when that filter reports no match or several. " +
+      "photoCount is how many photos carry the tag or one nested under it, archived and trashed ones left out. " +
+      "It comes with name; for every tag pass photoCounts, and for the tags no photo uses pass unusedOnly, " +
+      "instead of searching tag by tag. A tag without photoCount was not counted: never call it unused.",
     annotations: READ_ONLY,
     inputSchema: {
       type: "object",
       properties: {
         name: { type: "string", minLength: 1, description: "Part of a tag name or path." },
+        photoCounts: {
+          type: "boolean",
+          description:
+            "Count each listed tag's photos, which takes a moment. Default true with name, else false.",
+        },
+        unusedOnly: {
+          type: "boolean",
+          description:
+            "Only tags whose photoCount is 0. Default false. Archived photos may still carry one: before " +
+            "suggesting to delete it, search with that tag and includeArchived.",
+        },
         limit: LIMIT(500, 200),
       },
       additionalProperties: false,
@@ -411,7 +425,13 @@ export const PHOTO_TOOLS: ReadonlyArray<ToolDef<PhotoLibrary>> = [
     outputSchema: tagsResultSchema,
     handler: async (args: TagArgs, library) => {
       try {
-        return structured(await library.findTags({ name: args.name, limit: args.limit ?? 200 }));
+        const { name, limit = 200, unusedOnly } = args;
+        const counts = unusedOnly || (args.photoCounts ?? Boolean(name?.trim()));
+        return structured(
+          counts
+            ? await library.findTagsWithCounts({ name, limit, unusedOnly })
+            : await library.findTags({ name, limit }),
+        );
       } catch (err) {
         return toolError(err);
       }

@@ -32,6 +32,8 @@ It is **read-only**: no tool uploads, edits, moves or deletes anything, and ever
 - **OCR results say why they matched**: each hit carries the matching lines of text.
 - **Compact results**: about ten fields per photo instead of Immich's ~40, plus a link to open it
   in Immich. Live Photo video halves, hidden and locked items are excluded; archived on request.
+- **`list_tags` counts photos**: how many carry each tag (`photoCounts`), and which tags no photo
+  uses any more (`unusedOnly`), in one call instead of a search per tag.
 - **The model can see the photo** (`view_photo`), to check a match before describing it.
 
 ## Requirements

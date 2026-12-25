@@ -115,8 +115,11 @@ export const albumsResultSchema = v.object({
 });
 
 export const tagsResultSchema = v.object({
-  tags: v.array(v.object({ id: v.string(), name: v.string() })),
+  tags: v.array(v.object({ id: v.string(), name: v.string(), photoCount: v.optional(v.number()) })),
   count: v.number(),
+  countNote: v.optional(
+    v.pipe(v.string(), v.description("Present only when some tags could not be counted, and why.")),
+  ),
 });
 
 export const camerasResultSchema = v.object({
