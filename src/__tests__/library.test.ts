@@ -12,6 +12,7 @@ import {
   READ_PERMISSIONS,
   TAGS,
   fakeImmich,
+  stall,
 } from "./fakeImmich.js";
 
 function setup(timeZone = "America/Chicago") {
@@ -147,6 +148,7 @@ describe("resolveAlbum and resolvePlace", () => {
 describe("name caches", () => {
   afterEach(() => {
     vi.useRealTimers();
+    vi.restoreAllMocks();
   });
 
   it("loads the tag list once for a cold search with several tags", async () => {
@@ -167,38 +169,127 @@ describe("name caches", () => {
     expect(kinds.sort()).toEqual(["camera-make", "city"]);
   });
 
-  it("gives every waiter the error, then loads afresh and caches again", async () => {
+  /** Ten parallel album lookups; each request gets the next answer, and the last one repeats. */
+  async function tenLookups(answers: ((init?: RequestInit) => Response | Promise<Response>)[]) {
+    vi.useFakeTimers();
+    // Fake timers leave AbortSignal.timeout on the real clock.
+    vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(new DOMException("timed out", "TimeoutError")), ms);
+      return controller.signal;
+    });
     const { library, fake } = setup();
-    let failures = 1;
-    fake.respond("GET", "/api/albums", () =>
-      failures-- > 0 ? Response.json({ message: "boom" }, { status: 500 }) : Response.json(ALBUMS),
+    let next = 0;
+    fake.respond("GET", "/api/albums", (init) =>
+      answers[Math.min(next++, answers.length - 1)](init),
     );
-    // A waiter that retries the moment it sees the error must not get the failed load back.
-    const retried = library.listAlbums().catch(() => library.listAlbums());
-    const failed = await Promise.allSettled([library.listAlbums(), library.listAlbums()]);
-    for (const result of failed) {
-      expect(result).toMatchObject({ status: "rejected", reason: { code: "UPSTREAM_ERROR" } });
-    }
-    const list = await retried;
-    expect(list).toHaveLength(ALBUMS.length);
-    expect(await library.listAlbums()).toBe(list);
-    expect(fake.callsTo("GET", "/api/albums")).toHaveLength(2);
+    const start = Date.now();
+    const ended: number[] = [];
+    const lookups = Array.from({ length: 10 }, () =>
+      library.listAlbums().finally(() => ended.push(Date.now() - start)),
+    );
+    const settled = Promise.allSettled(lookups);
+    await vi.runAllTimersAsync();
+    const failed = (await settled).filter((r) => r.status === "rejected").map((r) => r.reason.code);
+    const requests = () => fake.callsTo("GET", "/api/albums").length;
+    return { library, failed, ended, requests };
+  }
+  const healthy = () => Response.json(ALBUMS);
+  const broken = () => Response.json({ message: "boom" }, { status: 500 });
+  const dropped = () => {
+    throw new TypeError("fetch failed");
+  };
+  const delayed = (ms: number, answer: () => Response) => () =>
+    new Promise<Response>((resolve, reject) =>
+      setTimeout(() => {
+        try {
+          resolve(answer());
+        } catch (err) {
+          reject(err);
+        }
+      }, ms),
+    );
+  /** The connection is lost while the body is arriving. */
+  const cutShort = () =>
+    new Response(
+      new ReadableStream({ start: (stream) => stream.error(new TypeError("terminated")) }),
+    );
+
+  it.each([
+    ["a dropped connection", dropped, "CONNECTION_FAILED"],
+    ["a 500", broken, "UPSTREAM_ERROR"],
+    ["a body cut short", cutShort, undefined],
+  ])("fails only the caller whose request met %s", async (_, fault, code) => {
+    const { library, failed, requests } = await tenLookups([fault, healthy]);
+    expect(failed).toEqual([code]);
+    expect(requests()).toBe(2);
+    await expect(library.listAlbums()).resolves.toHaveLength(ALBUMS.length);
+    expect(requests()).toBe(2);
   });
 
-  it("recovers from a dropped connection on a place list", async () => {
+  it("fails one caller per lost request when several are lost in a row", async () => {
+    const { failed, requests } = await tenLookups([dropped, broken, dropped, healthy]);
+    expect(failed).toEqual(["CONNECTION_FAILED", "UPSTREAM_ERROR", "CONNECTION_FAILED"]);
+    expect(requests()).toBe(4);
+  });
+
+  it("asks a second time when the shared request hangs, and does not wait for it", async () => {
+    const { failed, ended, requests } = await tenLookups([stall, healthy]);
+    expect(failed).toEqual(["TIMEOUT"]);
+    expect(ended).toEqual([...Array(9).fill(2_000), 30_000]);
+    expect(requests()).toBe(2);
+  });
+
+  it("takes the first answer when Immich is slow but healthy", async () => {
+    const { failed, ended, requests } = await tenLookups([delayed(5_000, healthy)]);
+    expect(failed).toEqual([]);
+    expect(ended).toEqual(Array(10).fill(5_000));
+    expect(requests()).toBe(2);
+  });
+
+  it("falls back on the other request when either of the two is lost late", async () => {
+    const firstLost = await tenLookups([delayed(3_000, dropped), delayed(3_000, healthy)]);
+    expect(firstLost.failed).toEqual(["CONNECTION_FAILED"]);
+    expect(Math.max(...firstLost.ended)).toBe(5_000);
+    vi.useRealTimers();
+    const secondLost = await tenLookups([delayed(3_000, healthy), dropped]);
+    expect(secondLost.failed).toEqual([]);
+    expect(Math.max(...secondLost.ended)).toBe(3_000);
+  });
+
+  it.each([
+    ["refuses connections", dropped, "CONNECTION_FAILED", 0, 10],
+    ["fails after 300 ms", delayed(300, broken), "UPSTREAM_ERROR", 900, 3],
+    ["fails after a second", delayed(1_000, broken), "UPSTREAM_ERROR", 2_000, 2],
+    ["fails after ten seconds", delayed(10_000, broken), "UPSTREAM_ERROR", 12_000, 2],
+    ["never answers", stall, "TIMEOUT", 30_000, 2],
+  ])("ends within two extra seconds when Immich %s", async (_, fault, code, longest, count) => {
+    const { failed, ended, requests } = await tenLookups([fault]);
+    expect(failed).toEqual(Array(10).fill(code));
+    expect(requests()).toBe(count);
+    expect(Math.max(...ended)).toBe(longest);
+  });
+
+  it("does not ask again for a caller that was alone", async () => {
     const { library, fake } = setup();
-    let failures = 1;
-    fake.respond("GET", "/api/search/suggestions", () => {
-      if (failures-- > 0) throw new TypeError("fetch failed");
-      return Response.json(["Zürich"]);
-    });
-    const search = () => library.resolvePlace("city", "zurich");
-    const failed = await Promise.allSettled([search(), search()]);
-    for (const result of failed) {
-      expect(result).toMatchObject({ status: "rejected", reason: { code: "CONNECTION_FAILED" } });
-    }
-    await expect(search()).resolves.toEqual(["Zürich"]);
-    expect(fake.callsTo("GET", "/api/search/suggestions")).toHaveLength(2);
+    fake.respond("GET", "/api/albums", broken);
+    await expect(library.listAlbums()).rejects.toMatchObject({ code: "UPSTREAM_ERROR" });
+    expect(fake.callsTo("GET", "/api/albums")).toHaveLength(1);
+  });
+
+  it("does not ask again with a key Immich rejects", async () => {
+    const { failed, requests } = await tenLookups([
+      () => Response.json({ message: "Invalid API key" }, { status: 401 }),
+    ]);
+    expect(failed).toEqual(Array(10).fill("AUTH_FAILED"));
+    expect(requests()).toBe(1);
+  });
+
+  it("does not let an older request that answers last replace a newer list", async () => {
+    const older = () => Response.json([]);
+    const { library, failed } = await tenLookups([delayed(4_000, older), healthy]);
+    expect(failed).toEqual([]);
+    await expect(library.listAlbums()).resolves.toHaveLength(ALBUMS.length);
   });
 
   it("tells every waiter how to fix a key that cannot read tags, and does not remember it", async () => {

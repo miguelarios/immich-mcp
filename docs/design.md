@@ -126,8 +126,15 @@ panel that 0.1 left out.
   are cached for five minutes, and while one is loading everyone who needs it waits for that
   request: a search with ten tags reads the tag list once, not ten times. What that saves is
   mostly Immich's work; with a small library and a fast server the caller sees little difference.
-  A failed load is not cached. Everyone waiting gets its error and the next call asks again. The
-  cost, accepted: one dropped request fails all the calls that were waiting on it.
+  A failed load is not cached.
+- **One lost request must not fail everyone sharing it.** When a shared request fails, the callers
+  that were waiting share another, and go on doing so for half a second if that is lost too. When
+  it has not answered after two seconds, they share a second one and take whichever answers first.
+  The caller that started a lost request gets its error, as it always did. So a caller starts at
+  most one request, there are never more than without sharing, and retries go one at a time. A
+  rejected key or missing permission is not asked about again. Accepted: when the shared request
+  hangs the others wait those two seconds, in an outage an error can come up to two seconds later,
+  and if the second request hangs too, everyone waiting times out.
 
 ### Rejected
 

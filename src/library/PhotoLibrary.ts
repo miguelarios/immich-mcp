@@ -1,4 +1,4 @@
-import { ImmichMcpError, InputError, NotFoundError } from "../errors.js";
+import { ImmichMcpError, InputError, NotFoundError, toImmichError } from "../errors.js";
 import type { ImmichClient } from "../immich/client.js";
 import type {
   Album,
@@ -82,10 +82,16 @@ export interface LibraryOptions {
   cacheTtlMs?: number;
 }
 
-/** A list as it was last loaded, or as it is loading right now. */
+/** How long a caller waits for a request someone else started before a second one starts. */
+const SHARED_WAIT_MS = 2_000;
+/** How long after a first lost request callers may share yet another; the first retry is free. */
+const SHARED_RETRY_MS = 500;
+
+/** A name list as it was last loaded, and the request that is loading it now. */
 interface Cached<T> {
-  value?: Promise<T>;
+  list?: T;
   expires: number;
+  loading?: { list: Promise<T>; since: number };
 }
 
 const OCR_CONCURRENCY = 8;
@@ -235,20 +241,66 @@ export class PhotoLibrary {
   }
 
   /**
-   * The promise is cached, not its result, so callers that need a list while it
-   * is loading share that one request. A failure reaches all of them and is
-   * forgotten, so the next call asks Immich again.
+   * Callers that need a list while it is loading share that request. One lost
+   * request must not fail them all, so when it fails they share another, and when
+   * it takes over {@link SHARED_WAIT_MS} they take the first answer of two. The
+   * caller that started a request gets its error, so a caller starts at most one
+   * and there are never more than without sharing. Failures are not cached.
    */
-  private cached<T>(cache: Cached<T>, load: () => Promise<T>): Promise<T> {
-    const now = Date.now();
-    if (cache.value && cache.expires > now) return cache.value;
-    const value = load();
-    cache.value = value;
-    cache.expires = now + this.cacheTtlMs;
-    value.catch(() => {
-      if (cache.value === value) cache.value = undefined;
+  private async cached<T>(
+    cache: Cached<T>,
+    load: () => Promise<T>,
+    retryUntil?: number,
+  ): Promise<T> {
+    const running = cache.loading;
+    const first = this.joinOrLoad(cache, load);
+    if (!running || first !== running.list) return first;
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const patience = new Promise<undefined>((resolve) => {
+      const wait = running.since + SHARED_WAIT_MS - Date.now();
+      timer = setTimeout(() => resolve(undefined), wait);
     });
-    return value;
+    try {
+      const list = await Promise.race([first, patience]);
+      if (list) return list;
+    } catch (err) {
+      if (isRefusal(err) || (retryUntil && Date.now() >= retryUntil)) throw err;
+      return this.cached(cache, load, retryUntil ?? Date.now() + SHARED_RETRY_MS);
+    } finally {
+      clearTimeout(timer);
+    }
+    // Compared by request, not by age: the timer may fire a moment early.
+    const second =
+      cache.loading === running ? this.load(cache, load) : this.joinOrLoad(cache, load);
+    return Promise.race([answerOr(first, second), answerOr(second, first)]);
+  }
+
+  /** The cached list, else a request that is still young, else a new request. */
+  private joinOrLoad<T>(cache: Cached<T>, load: () => Promise<T>): Promise<T> {
+    const { list, expires, loading } = cache;
+    const now = Date.now();
+    if (list && expires > now) return Promise.resolve(list);
+    if (loading && now - loading.since < SHARED_WAIT_MS) return loading.list;
+    return this.load(cache, load);
+  }
+
+  private load<T>(cache: Cached<T>, load: () => Promise<T>): Promise<T> {
+    const since = Date.now();
+    const expires = since + this.cacheTtlMs;
+    const run = async () => {
+      try {
+        const list = await load();
+        // An older request that answers last must not replace the newer list.
+        if (expires >= cache.expires) Object.assign(cache, { list, expires });
+        return list;
+      } finally {
+        if (cache.loading === loading) cache.loading = undefined;
+      }
+    };
+    const loading = { list: run(), since };
+    cache.loading = loading;
+    return loading.list;
   }
 
   listAlbums(): Promise<Album[]> {
@@ -651,6 +703,19 @@ function onlyNotFound<T>(fallback: T): (err: unknown) => T {
     if (err instanceof NotFoundError) return fallback;
     throw err;
   };
+}
+
+/** Immich refused the key: asking again gets the same answer. */
+function isRefusal(err: unknown): boolean {
+  return ["AUTH_FAILED", "FORBIDDEN"].includes(toImmichError(err).code);
+}
+
+/** What `request` answers or, if it was lost, what `other` does. After a timeout nobody waits on. */
+function answerOr<T>(request: Promise<T>, other: Promise<T>): Promise<T> {
+  return request.catch((err) => {
+    if (isRefusal(err) || toImmichError(err).code === "TIMEOUT") throw err;
+    return other;
+  });
 }
 
 function pick(person: PersonRef): { id: string; name: string } {
