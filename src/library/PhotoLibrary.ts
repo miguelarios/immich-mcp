@@ -1,10 +1,11 @@
-import { ImmichMcpError, InputError, NotFoundError } from "../errors.js";
+import { ImmichMcpError, InputError, NotFoundError, toImmichError } from "../errors.js";
 import type { ImmichClient } from "../immich/client.js";
 import type {
   Album,
   Asset,
   AssetType,
   AssetVisibility,
+  ImageBytes,
   OcrLine,
   PersonRef,
   SearchFilter,
@@ -55,6 +56,9 @@ export interface PhotoSummary {
   url: string;
 }
 
+/** One photo of a `viewPhotos` call: its thumbnail, or why there is none. */
+export type ViewedPhoto = { id: string; image: ImageBytes } | { id: string; missing: string };
+
 /** What a search resolved the caller's names to, so the model can see what was matched. */
 export interface AppliedFilters {
   people?: { id: string; name: string }[];
@@ -88,6 +92,18 @@ interface Cached<T> {
 }
 
 const OCR_CONCURRENCY = 8;
+
+/** Most photos one `viewPhotos` call takes: a full default page of any search. */
+export const MAX_VIEW_PHOTOS = 25;
+const VIEW_CONCURRENCY = 6;
+/** How long one `viewPhotos` call may take; photos not read by then are reported as missing. */
+const VIEW_PHOTOS_MS = 15_000;
+/**
+ * Image bytes one `viewPhotos` call returns, and the largest single image in it. Immich's default
+ * thumbnails are 10-30 KB, so these only bite when an admin has raised the thumbnail size.
+ */
+const VIEW_PHOTOS_BYTES = 2 * 1024 * 1024;
+const VIEW_PHOTOS_IMAGE_BYTES = 1024 * 1024;
 
 /**
  * The workflows behind the tools. It turns what a person would say ("photos of
@@ -535,6 +551,61 @@ export class PhotoLibrary {
       this.client.thumbnail(id, size),
     ]);
     return { photo: this.summarize(asset), image };
+  }
+
+  /**
+   * The thumbnails of several photos, in the order asked. A photo that cannot be read is reported
+   * in its place and never costs the others; only a rejected key, or not one photo read, throws.
+   */
+  async viewPhotos(ids: string[], limitMs = VIEW_PHOTOS_MS): Promise<ViewedPhoto[]> {
+    const unique = [...new Set(ids)];
+    const deadline = AbortSignal.timeout(limitMs);
+    const rejected = new AbortController();
+    const client = this.client.until(AbortSignal.any([deadline, rejected.signal]));
+    const errors: ImmichMcpError[] = [];
+    let bytes = 0;
+    let full = false;
+
+    const view = async (id: string): Promise<ViewedPhoto> => {
+      if (deadline.aborted) return { id, missing: "not read in time; ask for it again" };
+      if (full) return { id, missing: "no room left in this result; ask for it again" };
+      try {
+        if (!isUuid(id)) throw new InputError("not a photo id (a UUID from a search)");
+        const image = await client.thumbnail(id, "thumbnail", VIEW_PHOTOS_IMAGE_BYTES);
+        const size = image.data.byteLength;
+        if (bytes + size > VIEW_PHOTOS_BYTES) {
+          full = true;
+          return { id, missing: "no room left in this result; ask for it again" };
+        }
+        bytes += size;
+        return { id, image };
+      } catch (err) {
+        const error = toImmichError(err);
+        // The key is the problem, not this photo: no other photo will do better.
+        if (error.code === "AUTH_FAILED" || error.code === "FORBIDDEN") {
+          rejected.abort();
+          throw error;
+        }
+        errors.push(error);
+        if (deadline.aborted) return { id, missing: "not read in time; ask for it again" };
+        const reason = error.message.replace(/\.$/, "");
+        return { id, missing: error.retryable ? `${reason}; ask for it again` : reason };
+      }
+    };
+
+    const photos = await mapLimit(unique, VIEW_CONCURRENCY, view);
+    if (errors.length > 0 && photos.every((photo) => "missing" in photo)) {
+      const cause = errors.find((error) => error.retryable) ?? errors[0];
+      const message = deadline.aborted
+        ? `Immich did not answer within ${limitMs} ms.`
+        : cause.message;
+      throw new ImmichMcpError(
+        cause.code,
+        `None of the ${photos.length} photos could be read: ${message}`,
+        cause.retryable,
+      );
+    }
+    return photos;
   }
 
   // ----- browsing -----------------------------------------------------------

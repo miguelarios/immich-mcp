@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { InputError, NotFoundError } from "../errors.js";
 import { ImmichClient } from "../immich/client.js";
-import { PhotoLibrary, matchingLines, ocrText } from "../library/PhotoLibrary.js";
+import { PhotoLibrary, type ViewedPhoto, matchingLines, ocrText } from "../library/PhotoLibrary.js";
 import { containsPattern, fold } from "../library/text.js";
 import {
   ALBUMS,
@@ -12,6 +12,7 @@ import {
   READ_PERMISSIONS,
   TAGS,
   fakeImmich,
+  stall,
 } from "./fakeImmich.js";
 
 function setup(timeZone = "America/Chicago") {
@@ -483,5 +484,95 @@ describe("browsing", () => {
       url: `https://share.example.test/albums/${IDS.trip}`,
     });
     expect((await library.findAlbums({ name: "day", limit: 10 })).count).toBe(1);
+  });
+});
+
+describe("viewPhotos", () => {
+  const id = (n: number) => `99999999-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  const ids = (count: number) => Array.from({ length: count }, (_, n) => id(n));
+  const path = (n: number) => `/api/assets/${id(n)}/thumbnail`;
+  const image = (bytes: number) => () =>
+    new Response(new Uint8Array(bytes), { headers: { "content-type": "image/webp" } });
+  const reasons = (photos: ViewedPhoto[]) =>
+    photos.map((photo) => ("missing" in photo ? photo.missing : "shown"));
+
+  it("keeps the order asked, and reads a repeated photo once", async () => {
+    const { library, fake } = setup();
+    fake.respond("GET", path(0), async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return image(3)();
+    });
+    const photos = await library.viewPhotos([...ids(8), id(0)]);
+    expect(photos.map((photo) => photo.id)).toEqual(ids(8));
+    expect(reasons(photos)).toEqual(Array(8).fill("shown"));
+    expect(fake.calls).toHaveLength(8);
+  });
+
+  it("reports each kind of failure in place without losing the others", async () => {
+    const { library, fake } = setup();
+    fake.respond("GET", path(0), () => Response.json({ message: "gone" }, { status: 404 }));
+    fake.respond("GET", path(1), () => {
+      throw new TypeError("fetch failed");
+    });
+    fake.respond("GET", path(2), () => Response.json({ message: "boom" }, { status: 500 }));
+    fake.respond("GET", path(3), () => Response.json({}));
+    fake.respond("GET", path(4), image(1024 * 1024 + 1));
+    expect(reasons(await library.viewPhotos(ids(6)))).toEqual([
+      "gone",
+      "Could not reach Immich: fetch failed; ask for it again",
+      "Immich answered 500: boom; ask for it again",
+      'Immich returned "application/json" for the thumbnail image, not an image',
+      "The thumbnail image is over the 1048576-byte limit (1048577+ bytes)",
+      "shown",
+    ]);
+  });
+
+  it("returns what it has when some photos hang", async () => {
+    const { library, fake } = setup();
+    fake.respond("GET", path(1), stall);
+    const photos = await library.viewPhotos(ids(3), 50);
+    expect(reasons(photos)).toEqual(["shown", "not read in time; ask for it again", "shown"]);
+  });
+
+  it("fails as a timeout, starting no more downloads, when all of them hang", async () => {
+    const { library, fake } = setup();
+    for (let n = 0; n < 25; n++) fake.respond("GET", path(n), stall);
+    await expect(library.viewPhotos(ids(25), 50)).rejects.toMatchObject({
+      code: "TIMEOUT",
+      retryable: true,
+      message: "None of the 25 photos could be read: Immich did not answer within 50 ms.",
+    });
+    expect(fake.calls).toHaveLength(6);
+  });
+
+  it("stops at 2 MB of images and says which to ask for again", async () => {
+    const { library, fake } = setup();
+    for (let n = 0; n < 25; n++) fake.respond("GET", path(n), image(900 * 1024));
+    const photos = await library.viewPhotos(ids(25));
+    const shown = photos.filter((photo) => "image" in photo);
+    expect(shown).toHaveLength(2);
+    expect(reasons(photos).filter((reason) => reason !== "shown")).toEqual(
+      Array(23).fill("no room left in this result; ask for it again"),
+    );
+    // Six at a time: the batch in flight when it filled up, and no more.
+    expect(fake.calls.length).toBeLessThanOrEqual(12);
+  });
+
+  it("fails at once when the key is rejected", async () => {
+    const { library, fake } = setup();
+    for (let n = 0; n < 25; n++) fake.respond("GET", path(n), stall);
+    fake.respond("GET", path(2), () => Response.json({ message: "no" }, { status: 401 }));
+    await expect(library.viewPhotos(ids(25))).rejects.toMatchObject({ code: "AUTH_FAILED" });
+  });
+
+  it("is an error when not one photo could be read", async () => {
+    const { library, fake } = setup();
+    for (const n of [0, 1]) {
+      fake.respond("GET", path(n), () => Response.json({ message: "gone" }, { status: 404 }));
+    }
+    await expect(library.viewPhotos(ids(2))).rejects.toMatchObject({
+      code: "NOT_FOUND",
+      message: "None of the 2 photos could be read: gone",
+    });
   });
 });

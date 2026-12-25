@@ -43,6 +43,16 @@ export class ImmichClient {
     this.fetchImpl = fetchImpl;
   }
 
+  /** The same client, whose calls also end when `signal` does. */
+  until(signal: AbortSignal): ImmichClient {
+    return new ImmichClient(this.config, (url, init) =>
+      this.fetchImpl(url, {
+        ...init,
+        signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal,
+      }),
+    );
+  }
+
   /** The key this client calls with: its name and what it is allowed to do. */
   currentApiKey(): Promise<ApiKeyInfo> {
     return this.json("GET", "/api-keys/me");
@@ -94,7 +104,11 @@ export class ImmichClient {
     return this.json("GET", "/tags");
   }
 
-  async thumbnail(id: string, size: ThumbnailSize): Promise<ImageBytes> {
+  async thumbnail(
+    id: string,
+    size: ThumbnailSize,
+    maxBytes = MAX_IMAGE_BYTES,
+  ): Promise<ImageBytes> {
     const response = await this.request(
       "GET",
       `/assets/${encodeURIComponent(id)}/thumbnail?size=${size}`,
@@ -115,14 +129,14 @@ export class ImmichClient {
     const tooBig = (bytes: number) =>
       new ImmichMcpError(
         "UPSTREAM_ERROR",
-        `The ${size} image is over the ${MAX_IMAGE_BYTES}-byte limit (${bytes}+ bytes).`,
+        `The ${size} image is over the ${maxBytes}-byte limit (${bytes}+ bytes).`,
       );
     const declared = Number(response.headers.get("content-length") ?? "0");
-    if (declared > MAX_IMAGE_BYTES) {
+    if (declared > maxBytes) {
       await response.body?.cancel().catch(() => undefined);
       throw tooBig(declared);
     }
-    return { mimeType, data: await readCapped(response, MAX_IMAGE_BYTES, tooBig) };
+    return { mimeType, data: await readCapped(response, maxBytes, tooBig) };
   }
 
   private async json<T>(method: string, path: string, body?: unknown): Promise<T> {

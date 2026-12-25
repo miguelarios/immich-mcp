@@ -11,6 +11,7 @@ workflows rather than raw endpoints:
 | `search_photo_metadata` | file name, folder or path, description, people, place, date, camera, album, tags, rating | "videos of Ada in Mexico, 2024", "my 5-star photos" |
 | `get_photo` | one photo's details and full OCR text | |
 | `view_photo` | the image itself, returned as MCP image content | |
+| `view_photos` | up to 25 photos as thumbnails in one call, to pick the right one | |
 | `list_people` / `list_albums` / `list_tags` / `list_cameras` | the names the filters accept | |
 
 It is **read-only**: no tool uploads, edits, moves or deletes anything, and every tool is annotated

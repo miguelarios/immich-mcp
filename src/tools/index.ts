@@ -1,5 +1,11 @@
-import type { CommonFilters, PhotoLibrary } from "../library/PhotoLibrary.js";
-import { READ_ONLY, type ToolDef, structured, toolError } from "../mcp/tools.js";
+import { type CommonFilters, MAX_VIEW_PHOTOS, type PhotoLibrary } from "../library/PhotoLibrary.js";
+import {
+  type CallToolResult,
+  READ_ONLY,
+  type ToolDef,
+  structured,
+  toolError,
+} from "../mcp/tools.js";
 import {
   albumsResultSchema,
   camerasResultSchema,
@@ -130,6 +136,7 @@ type MetadataArgs = Filters & {
 };
 type PhotoArgs = { id: string; includeText?: boolean };
 type ViewArgs = { id: string; size?: "thumbnail" | "preview" };
+type ViewManyArgs = { ids: string[] };
 type PeopleArgs = { name?: string; limit?: number; page?: number };
 type AlbumArgs = { name?: string; limit?: number };
 type TagArgs = { name?: string; limit?: number };
@@ -146,7 +153,7 @@ export const PHOTO_TOOLS: ReadonlyArray<ToolDef<PhotoLibrary>> = [
       "It understands what is visible, not who people are or where and when a photo was taken: put names, places, " +
       "dates, cameras, tags and ratings in the filters, which narrow the search before it ranks. " +
       "Results come best match first in one page, and there is always a best match even when nothing really fits, " +
-      "so look at the top results with view_photo before presenting them; for more, raise limit or tighten the filters. " +
+      "so look at the top results with view_photos before presenting them; for more, raise limit or tighten the filters. " +
       "Use search_photo_text instead for words written IN the image (a receipt, a sign, a screenshot), and " +
       "search_photo_metadata when the user gives only facts (who, where, when, album, file name) and no description.",
     annotations: READ_ONLY,
@@ -306,7 +313,8 @@ export const PHOTO_TOOLS: ReadonlyArray<ToolDef<PhotoLibrary>> = [
     description:
       "Return the image itself so you can look at it: to check a search result is what the user meant, describe it, " +
       "or read something OCR missed. For a video this is its poster frame. " +
-      'size "preview" (default, ~1440px) shows detail; "thumbnail" (~250px) is cheap for a quick look at several.',
+      'size "preview" (default, ~1440px) shows detail; "thumbnail" (~250px) is cheap for a quick look. ' +
+      "To pick among several photos, use view_photos: one call instead of one each.",
     annotations: READ_ONLY,
     inputSchema: {
       type: "object",
@@ -333,6 +341,56 @@ export const PHOTO_TOOLS: ReadonlyArray<ToolDef<PhotoLibrary>> = [
             { type: "text", text: `${caption}\n${photo.url}` },
           ],
         };
+      } catch (err) {
+        return toolError(err);
+      }
+    },
+  },
+  {
+    name: "view_photos",
+    title: "View Several Photos",
+    description:
+      "Look at up to 25 photos in one call, as small thumbnails (~250px), each labelled with its id: to pick the " +
+      "right one among search results, or to drop the ones that do not fit. For a video this is its poster frame. " +
+      "A photo that cannot be shown is listed at the end with the reason; the others are still returned. " +
+      "Then use view_photo on the one or two that matter, for detail or to read text.",
+    annotations: READ_ONLY,
+    inputSchema: {
+      type: "object",
+      properties: {
+        ids: {
+          type: "array",
+          items: PHOTO_ID,
+          minItems: 1,
+          maxItems: MAX_VIEW_PHOTOS,
+          description: "Photo ids from search results, in the order to show them.",
+        },
+      },
+      required: ["ids"],
+      additionalProperties: false,
+    },
+    handler: async (args: ViewManyArgs, library) => {
+      try {
+        const content: CallToolResult["content"] = [];
+        const missing: string[] = [];
+        for (const photo of await library.viewPhotos(args.ids)) {
+          if ("missing" in photo) {
+            missing.push(`${photo.id}: ${photo.missing}`);
+            continue;
+          }
+          content.push(
+            { type: "text", text: `${photo.id}:` },
+            {
+              type: "image",
+              data: Buffer.from(photo.image.data).toString("base64"),
+              mimeType: photo.image.mimeType,
+            },
+          );
+        }
+        if (missing.length > 0) {
+          content.push({ type: "text", text: `Not shown:\n${missing.join("\n")}` });
+        }
+        return { content };
       } catch (err) {
         return toolError(err);
       }
