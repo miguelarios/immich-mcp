@@ -56,7 +56,9 @@ three are parameters of the metadata search (`path` since 0.4), because a model 
   instants, so the zone conversion happens here, DST-correct.
 - **Default visibility is the timeline.** Without a visibility filter Immich also returns the hidden
   video halves of Live Photos, which look like a duplicate video of every match. Archived items are
-  opt-in; locked items are never searched.
+  opt-in; locked items are never searched. Nor are items in the trash, which has to be asked for
+  (`trashedAt: {eq: null}`): with a `filter` object Immich 3.4.2 returns and counts them like any
+  other photo.
 - **Compact summaries.** `localDateTime` is wall-clock time serialized with a misleading `Z`; it is
   returned as `takenAt` without a zone. Unnamed face clusters (empty names) are dropped from
   `people` everywhere.

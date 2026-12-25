@@ -392,6 +392,8 @@ export class PhotoLibrary {
       : ["timeline"];
     filter.visibility = { in: visibility };
     if (filters.includeArchived) applied.includeArchived = true;
+    // Unlike the old search fields, `filter` leaves trashed items in unless told otherwise.
+    filter.trashedAt = { eq: null };
 
     return { filter, applied };
   }
