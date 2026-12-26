@@ -372,20 +372,27 @@ export const PHOTO_TOOLS: ReadonlyArray<ToolDef<PhotoLibrary>> = [
     title: "List People",
     description:
       "Named people Immich recognizes by face, with their ids. Pass name to look someone up " +
-      "(accent- and case-insensitive). Use it when a people filter reports no match or several.",
+      "(accent- and case-insensitive). Use it when a people filter reports no match or several. " +
+      "Favorites come first, then whoever is in the most photos. " +
+      'Pass with for "who is in photos with Ada": the people who share photos with her, most first.',
     annotations: READ_ONLY,
     inputSchema: {
       type: "object",
       properties: {
         name: { type: "string", minLength: 1, description: "Part of a name to look up." },
+        with: NAME("One person, by name or id. Not combined with name or page."),
         limit: LIMIT(500, 100),
         page: { type: "integer", minimum: 1, description: "Page, from nextPage. Default 1." },
       },
       additionalProperties: false,
     },
     outputSchema: peopleResultSchema,
-    handler: async (args: PeopleArgs, library) => {
+    handler: async (args: PeopleArgs & { with?: string }, library) => {
       try {
+        if (args.with !== undefined) {
+          const { with: person, name, page, limit = 100 } = args;
+          return structured(await library.listCompanions({ with: person, name, page, limit }));
+        }
         return structured(
           await library.listPeople({
             name: args.name,

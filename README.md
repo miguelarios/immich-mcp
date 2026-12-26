@@ -33,6 +33,8 @@ It is **read-only**: no tool uploads, edits, moves or deletes anything, and ever
   It also takes a month (`"07"`) or a range (`"12-24..01-02"`); `from` and `to` limit the years.
 - **Dates are calendar periods in your zone.** `taken: {from: "2024-06", to: "2024-06"}` is all
   of June 2024 as lived in `TZ`, DST included. Timestamps keep their offset.
+- **Who is photographed with whom**: `list_people` with `with: "Ada"` counts the photos she shares
+  with every other named person, in one call.
 - **OCR results say why they matched**: each hit carries the matching lines of text.
 - **Compact results**: about ten fields per photo instead of Immich's ~40, plus a link to open it
   in Immich. Live Photo video halves, hidden and locked items are excluded; archived on request.

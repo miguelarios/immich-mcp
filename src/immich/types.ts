@@ -187,6 +187,8 @@ export interface SearchFilter {
   albumIds?: IdsFilter;
   tagIds?: IdsFilter;
   takenAt?: DateFilter;
+  /** `eq: null` means not in the trash. */
+  trashedAt?: { eq: null };
 }
 
 export type SearchOrderField = "fileCreatedAt" | "localDateTime" | "fileSizeInBytes" | "rating";
