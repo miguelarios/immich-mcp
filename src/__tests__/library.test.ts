@@ -11,6 +11,7 @@ import {
   OCR,
   READ_PERMISSIONS,
   TAGS,
+  asset,
   fakeImmich,
   stall,
 } from "./fakeImmich.js";
@@ -627,6 +628,156 @@ describe("summaries and details", () => {
     await expect(
       library.searchByText({ text: "receipt", limit: 5, includeText: true }),
     ).rejects.toMatchObject({ code: "FORBIDDEN" });
+  });
+});
+
+describe("side lookups that are slow or fail", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  /** Runs a call on a fake clock, request timeouts included, and says how long it took. */
+  async function timed<T>(call: () => Promise<T>) {
+    vi.useFakeTimers();
+    vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(new DOMException("late", "TimeoutError")), ms);
+      return controller.signal;
+    });
+    const started = Date.now();
+    let ms = 0;
+    const result = call().finally(() => {
+      ms = Date.now() - started;
+    });
+    result.catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(vi.getTimerCount()).toBe(0);
+    vi.useRealTimers();
+    return { value: await result, ms };
+  }
+
+  const status = (code: number) => () => Response.json({ message: "no" }, { status: code });
+  const drop = () => {
+    throw new TypeError("fetch failed");
+  };
+  const inMs = (ms: number, body: unknown) => () =>
+    new Promise<Response>((resolve) => setTimeout(() => resolve(Response.json(body)), ms));
+  const idOf = (i: number) => `10000000-0000-4000-8000-${String(i).padStart(12, "0")}`;
+  const ocrPath = (id: string) => `/api/assets/${id}/ocr`;
+
+  /** A text search with `count` hits, each with a line that matches, read in `ms(i)`. */
+  function hits(count: number, ms: (i: number) => number = () => 40) {
+    const { fake, library } = setup();
+    const items = Array.from({ length: count }, (_, i) => asset({ id: idOf(i) }));
+    fake.respond("POST", "/api/search/metadata", () =>
+      Response.json({ assets: { total: count, count, items, nextCursor: null } }),
+    );
+    items.forEach(({ id }, i) => fake.respond("GET", ocrPath(id), inMs(ms(i), OCR[IDS.receipt])));
+    const search = () => library.searchByText({ text: "receipt", limit: 50, includeText: true });
+    const lookups = () => fake.calls.filter((call) => call.path.endsWith("/ocr")).length;
+    return { fake, search, lookups };
+  }
+
+  it("a slow but healthy Immich loses no lines, however long they take together", async () => {
+    const paces: [string, (i: number) => number][] = [
+      ["1 s", () => 1_000],
+      ["2.9 s", () => 2_900],
+      ["just past 3 s", () => 3_100],
+      ["uneven around 3 s", (i) => 2_500 + (i % 8) * 200],
+      ["20 s", () => 20_000],
+      ["fast, then slow", (i) => (i < 20 ? 10 : 4_000)],
+    ];
+    for (const [pace, ms] of paces) {
+      for (const count of [1, 20, 50]) {
+        const { value } = await timed(hits(count, ms).search);
+        const whole = value.photos.filter((p) => p.matchedText?.length === 1 && !p.unavailable);
+        expect(whole.length, `${count} hits, ${pace}`).toBe(count);
+      }
+    }
+  });
+
+  it("a search answers without the lines of the one photo that failed, and says so", async () => {
+    for (const failure of [stall, drop, status(500), status(429)]) {
+      for (const index of [3, 49]) {
+        const { fake, search } = hits(50);
+        fake.respond("GET", ocrPath(idOf(index)), failure);
+        const { value, ms } = await timed(search);
+        expect(ms).toBeLessThan(3_500);
+        expect(value.photos).toHaveLength(50);
+        expect(value.photos[index].unavailable).toEqual(["matchedText"]);
+        expect(value.photos[index]).not.toHaveProperty("matchedText");
+        const rest = value.photos.filter((_, i) => i !== index);
+        expect(rest.every((p) => p.matchedText?.length === 1 && !p.unavailable)).toBe(true);
+      }
+    }
+  });
+
+  it("when most lookups are stuck, answers after one request timeout and starts no more", async () => {
+    for (const answered of [0, 1, 3]) {
+      const { fake, search, lookups } = hits(50);
+      for (let i = answered; i < 50; i++) fake.respond("GET", ocrPath(idOf(i)), stall);
+      const { value, ms } = await timed(search);
+      expect(value.photos.filter((p) => p.matchedText)).toHaveLength(answered);
+      expect(value.photos.filter((p) => p.unavailable)).toHaveLength(50 - answered);
+      expect(ms).toBeLessThan(30_500);
+      expect(lookups()).toBe(8 + answered);
+    }
+  });
+
+  it("a rejected key ends the call and starts no more lookups", async () => {
+    const { fake, search, lookups } = hits(50);
+    fake.respond("GET", ocrPath(idOf(7)), status(401));
+    await expect(search()).rejects.toMatchObject({ code: "AUTH_FAILED" });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(lookups()).toBe(8);
+  });
+
+  it("an answer that is not JSON fails the call rather than reading as unavailable", async () => {
+    const { fake, search } = hits(2);
+    fake.respond("GET", ocrPath(idOf(0)), () => new Response("<html>"));
+    await expect(search()).rejects.toThrow(/JSON/);
+  });
+
+  it("get_photo names the albums or text it could not read", async () => {
+    for (const failure of [stall, drop, status(503)]) {
+      const { library, fake } = setup();
+      fake.respond("GET", "/api/albums", failure);
+      const noAlbums = await timed(() => library.getPhoto(IDS.receipt, true));
+      expect(noAlbums.ms).toBeLessThan(3_500);
+      expect(noAlbums.value).toMatchObject({
+        albums: [],
+        unavailable: ["albums"],
+        text: expect.any(String),
+      });
+
+      fake.respond("GET", ocrPath(IDS.receipt), failure);
+      const neither = await timed(() => library.getPhoto(IDS.receipt, true));
+      expect(neither.value).not.toHaveProperty("text");
+      expect(neither.value.unavailable).toEqual(["albums", "text"]);
+      // Text that was not asked for is not "unavailable".
+      const unasked = await timed(() => library.getPhoto(IDS.receipt, false));
+      expect(unasked.value.unavailable).toEqual(["albums"]);
+    }
+  });
+
+  it("get_photo waits for albums and text when the photo itself is as slow", async () => {
+    const { library, fake } = setup();
+    const answer = (path: string, body: unknown) => fake.respond("GET", path, inMs(5_000, body));
+    answer(`/api/assets/${IDS.receipt}`, asset({ id: IDS.receipt }));
+    answer("/api/albums", [{ id: IDS.beach, albumName: "Trip" }]);
+    answer(ocrPath(IDS.receipt), OCR[IDS.receipt]);
+    const { value } = await timed(() => library.getPhoto(IDS.receipt, true));
+    expect(value).toMatchObject({ albums: ["Trip"], text: expect.any(String) });
+    expect(value).not.toHaveProperty("unavailable");
+  });
+
+  it("get_photo still fails without the photo itself", async () => {
+    const { library, fake } = setup();
+    fake.respond("GET", `/api/assets/${IDS.receipt}`, status(500));
+    await expect(library.getPhoto(IDS.receipt, true)).rejects.toMatchObject({
+      code: "UPSTREAM_ERROR",
+    });
   });
 });
 

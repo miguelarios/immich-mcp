@@ -75,6 +75,12 @@ export interface AppliedFilters {
   includeArchived?: boolean;
 }
 
+/** A search result with the OCR lines that matched, or a note that they could not be read. */
+export interface TextMatch extends PhotoSummary {
+  matchedText?: string[];
+  unavailable?: "matchedText"[];
+}
+
 export interface LibraryOptions {
   publicUrl: string;
   timeZone: string;
@@ -95,6 +101,13 @@ interface Cached<T> {
 }
 
 const OCR_CONCURRENCY = 8;
+/** A side lookup is never given up sooner than this... */
+const SIDE_LOOKUP_MS = 3_000;
+/** ...nor before it has taken this many times as long as the slowest one that was answered. */
+const SLOWER_THAN_ANSWERED = 3;
+/** With more than this many waiting at once, it is Immich that stalls, not a lookup. */
+const STUCK_AT_MOST = OCR_CONCURRENCY / 2;
+const SIDE_LOOKUP_TICK_MS = 100;
 
 /**
  * Something derived from a cached list, computed on first use and kept as long as that very
@@ -534,20 +547,20 @@ export class PhotoLibrary {
       withPeople: true,
     });
     const page = response.assets;
-    const photos = page.items.map((asset) => this.summarize(asset));
+    const photos: TextMatch[] = page.items.map((asset) => this.summarize(asset));
     if (args.includeText) {
+      const side = new SideLookups();
       const lines = await mapLimit(page.items, OCR_CONCURRENCY, (asset) =>
-        this.client.getAssetOcr(asset.id).catch(onlyNotFound([] as OcrLine[])),
+        side.read([] as OcrLine[], () => this.client.getAssetOcr(asset.id)),
       );
       photos.forEach((photo, index) => {
-        (photo as PhotoSummary & { matchedText?: string[] }).matchedText = matchingLines(
-          lines[index],
-          text,
-        );
+        const found = lines[index];
+        if (found) photo.matchedText = matchingLines(found, text);
+        else photo.unavailable = ["matchedText"];
       });
     }
     return {
-      photos: photos as (PhotoSummary & { matchedText?: string[] })[],
+      photos,
       count: page.count,
       total: page.total,
       nextCursor: page.nextCursor || null,
@@ -592,11 +605,16 @@ export class PhotoLibrary {
 
   async getPhoto(id: string, includeText: boolean) {
     if (!isUuid(id)) throw new InputError(`"${id}" is not a photo id (a UUID from a search).`);
+    const side = new SideLookups();
     const [asset, albums, ocr] = await Promise.all([
-      this.client.getAsset(id),
-      this.client.getAlbumsForAsset(id).catch(onlyNotFound([] as Album[])),
-      includeText ? this.client.getAssetOcr(id).catch(onlyNotFound([] as OcrLine[])) : undefined,
+      side.timed(this.client.getAsset(id)),
+      side.read([] as Album[], () => this.client.getAlbumsForAsset(id)),
+      includeText ? side.read([] as OcrLine[], () => this.client.getAssetOcr(id)) : undefined,
     ]);
+    const unavailable = [
+      ...(albums ? [] : ["albums" as const]),
+      ...(includeText && !ocr ? ["text" as const] : []),
+    ];
     const exif = asset.exifInfo ?? {};
     const camera = [exif.make, exif.model].filter(Boolean).join(" ") || undefined;
     const coordinates =
@@ -617,12 +635,14 @@ export class PhotoLibrary {
       ...(asset.originalMimeType ? { mimeType: asset.originalMimeType } : {}),
       ...(asset.originalPath ? { path: asset.originalPath } : {}),
       ...(typeof exif.rating === "number" ? { rating: exif.rating } : {}),
-      albums: albums.map((album) => album.albumName),
+      // Always present: clients may hold results to a schema they cached, where it is required.
+      albums: (albums ?? []).map((album) => album.albumName),
       tags: (asset.tags ?? [])
         .map((tag) => tag.value || tag.name)
         .filter((tag): tag is string => Boolean(tag)),
       isArchived: asset.visibility === "archive",
       ...(ocr ? { text: ocrText(ocr) } : {}),
+      ...(unavailable.length > 0 ? { unavailable } : {}),
     };
   }
 
@@ -732,10 +752,62 @@ export class PhotoLibrary {
 }
 
 /**
- * For side lookups (OCR lines, album membership): a photo with none answers
- * not-found, which means "empty". Anything else (a revoked key, a missing
- * permission, a timeout) must surface rather than read as "no text".
+ * The side lookups of one call (OCR lines, album membership): extras on an answer
+ * that is already complete, so one that is stuck or fails may not cost that answer.
+ *
+ * A photo with none answers not-found, which means "empty". A passing failure (a
+ * timeout, a dropped connection, a 5xx or 429) means "unknown": `undefined`, which
+ * the caller must report as unavailable, never as "no text". Anything else (a
+ * revoked key, a missing permission) must surface, and no more lookups start.
+ *
+ * Stuck is judged against the other lookups, not the clock alone: on an Immich that is
+ * slow or stalls for most of them, each has the whole request timeout.
  */
+class SideLookups {
+  private answers = 0;
+  private slowestMs = 0;
+  private waiting = 0;
+  private over = false;
+
+  /** Notes how long an answer took, as the measure for the others. */
+  async timed<T>(answer: Promise<T>): Promise<T> {
+    const started = Date.now();
+    const value = await answer;
+    this.answers++;
+    this.slowestMs = Math.max(this.slowestMs, Date.now() - started);
+    return value;
+  }
+
+  async read<T>(none: T, lookup: () => Promise<T>): Promise<T | undefined> {
+    if (this.over) return undefined;
+    const before = this.answers;
+    let ticker: NodeJS.Timeout | undefined;
+    const stuck = new Promise<undefined>((resolve) => {
+      // Ticks, not the clock: while this process was busy, an answer may have come in unread.
+      let waited = 0;
+      ticker = setInterval(() => {
+        waited += SIDE_LOOKUP_TICK_MS;
+        if (this.answers === before || this.waiting > STUCK_AT_MOST) return;
+        if (waited < Math.max(SIDE_LOOKUP_MS, SLOWER_THAN_ANSWERED * this.slowestMs)) return;
+        resolve(undefined);
+      }, SIDE_LOOKUP_TICK_MS);
+    });
+    this.waiting++;
+    try {
+      return await Promise.race([this.timed(lookup().catch(onlyNotFound(none))), stuck]);
+    } catch (err) {
+      const passing = err instanceof ImmichMcpError && err.retryable;
+      // After a whole request timeout, the rest might only wait as long again.
+      if (!passing || err.code === "TIMEOUT") this.over = true;
+      if (!passing) throw err;
+      return undefined;
+    } finally {
+      this.waiting--;
+      clearInterval(ticker);
+    }
+  }
+}
+
 function onlyNotFound<T>(fallback: T): (err: unknown) => T {
   return (err) => {
     if (err instanceof NotFoundError) return fallback;

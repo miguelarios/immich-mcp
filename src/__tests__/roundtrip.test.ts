@@ -146,6 +146,24 @@ describe.each<Era>(["legacy", "modern"])("immich-mcp over the wire (%s era)", (e
     expect((result.structuredContent as any).photos[0].matchedText).toContain("Receipt #4411");
   });
 
+  it("an answer that lacks a side lookup passes its output schema", async () => {
+    const { client, fake } = await connect(era);
+    const down = () => new Response("", { status: 503 });
+    fake.respond("GET", "/api/albums", down);
+    fake.respond("GET", `/api/assets/${IDS.receipt}/ocr`, down);
+    const search = await client.callTool({
+      name: "search_photo_text",
+      arguments: { text: "receipt" },
+    });
+    expect((search.structuredContent as any).photos[0].unavailable).toEqual(["matchedText"]);
+    const photo = await client.callTool({ name: "get_photo", arguments: { id: IDS.receipt } });
+    expect(photo.structuredContent).toMatchObject({ albums: [], unavailable: ["albums", "text"] });
+    // Clients cache the schema: a field it has always required must stay required.
+    const { tools } = await client.listTools();
+    const required = tools.find((tool) => tool.name === "get_photo")?.outputSchema?.required;
+    expect(required).toContain("albums");
+  });
+
   it("validates arguments before the handler runs", async () => {
     const { client, fake } = await connect(era);
     const missing = await client

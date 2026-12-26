@@ -43,6 +43,17 @@ const appliedSchema = v.object({
   includeArchived: v.optional(v.boolean()),
 });
 
+/** Names the fields Immich did not answer for. Optional, so results still fit the older schema. */
+const unavailableSchema = <const T extends [string, ...string[]]>(fields: T) =>
+  v.optional(
+    v.pipe(
+      v.array(v.picklist(fields)),
+      v.description(
+        "Fields that could not be read from Immich this time: unknown, even where shown empty.",
+      ),
+    ),
+  );
+
 export const contextResultSchema = v.object({
   photos: v.array(photoSummarySchema),
   count: v.number(),
@@ -51,7 +62,11 @@ export const contextResultSchema = v.object({
 
 export const textResultSchema = v.object({
   photos: v.array(
-    v.object({ ...photoSummarySchema.entries, matchedText: v.optional(v.array(v.string())) }),
+    v.object({
+      ...photoSummarySchema.entries,
+      matchedText: v.optional(v.array(v.string())),
+      unavailable: unavailableSchema(["matchedText"]),
+    }),
   ),
   count: v.number(),
   total: v.number(),
@@ -83,6 +98,7 @@ export const photoDetailSchema = v.object({
   tags: v.array(v.string()),
   isArchived: v.boolean(),
   text: v.optional(v.string()),
+  unavailable: unavailableSchema(["albums", "text"]),
 });
 
 export const peopleResultSchema = v.object({

@@ -316,3 +316,32 @@ show more than a bare name.
 
 - **Serving `/icon.png` over HTTP.** It needs a route in the vendored `http.ts` (drifting from
   pim-core) and a public URL setting, and stdio clients would get no icon.
+
+# Design: when a side lookup fails
+
+`search_photo_text` reads the OCR lines of every hit, and `get_photo` the albums and the text,
+next to the answer itself. One of up to 50 such lookups hanging used to fail a finished search
+after 30 s, and one dropped connection or 500 failed it at once.
+
+## Decisions
+
+- **A passing failure is named, not hidden.** After a timeout, a dropped connection, a 5xx or a
+  429 the answer goes out with `unavailable: ["matchedText"]` (or `"albums"`, `"text"`), and
+  `matchedText` or `text` is absent. `albums` stays, empty: the schema has always required it, and
+  a client may check results against a copy it cached. A rejected key, a missing permission or
+  anything unexpected still fails the call.
+- **Stuck means slower than the others, not slow.** A lookup is given up after 3 s, but only if
+  others were answered meanwhile, it has taken three times as long as the slowest of them, and at
+  most 4 of the 8 at a time are waiting. So an Immich that takes 3.5 s for each of 50 lookups, or
+  stalls for some seconds halfway, still delivers every line, as before. When most are stuck they
+  keep the whole request timeout (30 s), and then the answer goes out without them.
+- **Given up is not aborted.** The request runs into its own timeout, as it always did.
+- **One retry, only for a dropped connection,** and only for these lookups and the search POSTs,
+  which read. Not after a timeout, which would double the wait, and not in sign-in, which creates
+  keys.
+
+### Rejected
+
+- **A time limit for all lookups together,** or a fixed one for each. Either drops lines that a
+  slow but healthy Immich would have delivered.
+- **More lookups at once.** Immich has a pool of 10 database connections; 8 is already most of it.
