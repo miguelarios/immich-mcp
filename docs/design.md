@@ -55,8 +55,8 @@ count of every month at once.
 - **What counts as a photo follows the searches' defaults**: timeline only (no archived, hidden or
   locked items), each photo of a stack, and partners' photos when they are shown in the timeline.
   Immich refuses partners together with favorites, so favorites are the caller's own. A person's
-  count also has photos others put in shared albums. Trashed photos are not counted, whereas a
-  search, whose filter does not mention `trashedAt`, still returns them.
+  count also has photos others put in shared albums. Trashed photos are not counted, and
+  the searches leave them out too.
 - **`busiest` is computed here**, because a model picking the largest of 120 numbers can get it
   wrong. At most 240 periods are listed, newest kept, and a note says when some are left out.
 - **It needs no new permission** (`asset.read`), so connections made before it work.
@@ -246,8 +246,7 @@ Rejected:
     several tags. This one needs only `asset.read` and `tag.read`; `POST /search/statistics` is as
     exact but needs `asset.statistics`, and #21 rules out a new permission. It counts what the
     searches find by default: the timeline, nested tags included, no archived, hidden or locked items.
-  - *Trashed photos are not counted*, as #21 asks. The searches do return them today, so a tag on
-    a trashed photo counts lower here than there.
+  - *Trashed photos are not counted*, as #21 asks, and the searches leave them out too.
   - *Counted when asked for, or when `name` narrows the list.* A plain `list_tags` is how a model
     looks up names and stays one cached request; counting 200 tags costs 200 more. The counts are
     not cached: they are asked for right after retagging.
