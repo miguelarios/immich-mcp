@@ -195,6 +195,25 @@ describe.each<Era>(["legacy", "modern"])("immich-mcp over the wire (%s era)", (e
     expect(fake.calls).toHaveLength(0);
   });
 
+  it("list_places passes its output schema and refuses arguments it does not have", async () => {
+    const { client, fake } = await connect(era);
+    const list = (args: Record<string, unknown>) =>
+      client.callTool({ name: "list_places", arguments: args });
+    expect((await list({})).structuredContent).toEqual({
+      countries: ["Mexico", "Switzerland", "United States"],
+      totals: { countries: 3 },
+    });
+    const cut = await list({ country: "mexico", limit: 1 });
+    expect(cut.isError).toBeFalsy();
+    expect((cut.structuredContent as any).note).toContain("Not complete");
+    const sent = fake.calls.length;
+    for (const args of [{ city: "Zürich" }, { limit: 501 }, { country: "" }]) {
+      const refused = await list(args).catch(() => ({ isError: true }));
+      expect(refused.isError, JSON.stringify(args)).toBe(true);
+    }
+    expect(fake.calls).toHaveLength(sent);
+  });
+
   it("reports a domain error as a readable tool error", async () => {
     const { client } = await connect(era);
     const result = await client.callTool({

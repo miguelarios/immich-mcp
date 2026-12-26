@@ -33,6 +33,7 @@ export const ICONS = [48, 256].map((size) => ({
 
 export const INSTRUCTIONS =
   "Search and look at the user's Immich photo library (read-only). " +
+  "Which countries, states or cities have photos -> list_places. " +
   "Pick the search by what the user remembers: what the photo SHOWS -> search_photos; " +
   "text written IN the image (receipt, sign, document, screenshot) -> search_photo_text; " +
   "who/where/when/album/tag/rating/camera/file name -> search_photo_metadata. How many per year or month -> count_photos_by_date. The searches take the same filters " +

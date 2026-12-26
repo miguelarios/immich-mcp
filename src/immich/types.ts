@@ -139,6 +139,9 @@ export type SuggestionType =
   | "camera-model"
   | "camera-lens-model";
 
+/** Narrows suggestions to photos with exactly these values. */
+export type SuggestionScope = { make?: string; country?: string; state?: string };
+
 export type ThumbnailSize = "thumbnail" | "preview";
 
 export interface ImageBytes {

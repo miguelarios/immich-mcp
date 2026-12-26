@@ -157,6 +157,19 @@ export const albumsResultSchema = v.object({
   count: v.number(),
 });
 
+export const placesResultSchema = v.object({
+  countries: v.optional(v.array(v.string())),
+  states: v.optional(v.array(v.string())),
+  cities: v.optional(v.array(v.string())),
+  /** How many there are of each, listed or not. */
+  totals: v.object({
+    countries: v.optional(v.number()),
+    states: v.optional(v.number()),
+    cities: v.optional(v.number()),
+  }),
+  note: v.optional(v.string()),
+});
+
 export const tagsResultSchema = v.object({
   tags: v.array(v.object({ id: v.string(), name: v.string(), photoCount: v.optional(v.number()) })),
   count: v.number(),

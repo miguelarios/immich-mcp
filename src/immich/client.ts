@@ -11,6 +11,7 @@ import type {
   SearchFilter,
   SearchResponse,
   SmartSearchRequest,
+  SuggestionScope,
   SuggestionType,
   Tag,
   ThumbnailSize,
@@ -103,9 +104,10 @@ export class ImmichClient {
   }
 
   /** The distinct values the library has for a place or camera field, optionally within a make. */
-  suggestions(type: SuggestionType, scope: { make?: string } = {}): Promise<string[]> {
+  suggestions(type: SuggestionType, scope: SuggestionScope = {}): Promise<string[]> {
     const query = new URLSearchParams({ type });
-    if (scope.make) query.set("make", scope.make);
+    // URLSearchParams would send an absent value as the text "undefined".
+    for (const [key, value] of Object.entries(scope)) if (value) query.set(key, value);
     return this.json("GET", `/search/suggestions?${query}`);
   }
 
