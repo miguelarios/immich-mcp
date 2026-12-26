@@ -129,6 +129,18 @@ export const peopleResultSchema = v.object({
   nextPage: v.nullable(v.number()),
 });
 
+export const dateCountsResultSchema = v.object({
+  /** Photos per period, keyed `YYYY` or `YYYY-MM`; a record costs a third of a list of objects. */
+  counts: v.record(v.string(), v.number()),
+  total: v.number(),
+  busiest: v.optional(v.object({ period: v.string(), count: v.number() })),
+  countsNote: v.optional(v.string()),
+  applied: v.object({
+    ...v.pick(appliedSchema, ["people", "album", "tags", "favoritesOnly"]).entries,
+    months: v.optional(v.object({ from: v.optional(v.string()), to: v.optional(v.string()) })),
+  }),
+});
+
 export const albumsResultSchema = v.object({
   albums: v.array(
     v.object({

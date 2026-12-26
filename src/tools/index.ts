@@ -4,6 +4,7 @@ import {
   albumsResultSchema,
   camerasResultSchema,
   contextResultSchema,
+  dateCountsResultSchema,
   metadataResultSchema,
   peopleResultSchema,
   photoDetailSchema,
@@ -103,6 +104,10 @@ const FILTER_PROPS = {
   },
 } as const;
 
+/** A year or a month: Immich's timeline counts by month, so a day cannot narrow it. */
+const MONTH = (description: string) =>
+  ({ type: "string", pattern: "^\\d{4}(-(0[1-9]|1[0-2]))?$", description }) as const;
+
 const LIMIT = (max: number, fallback: number) => ({
   type: "integer",
   minimum: 1,
@@ -134,6 +139,14 @@ type PeopleArgs = { name?: string; limit?: number; page?: number };
 type AlbumArgs = { name?: string; limit?: number };
 type TagArgs = { name?: string; limit?: number };
 type CameraArgs = { make?: string };
+type DateCountArgs = {
+  groupBy: "year" | "month";
+  person?: string;
+  album?: string;
+  tag?: string;
+  favoritesOnly?: boolean;
+  taken?: { from?: string; to?: string };
+};
 
 export const PHOTO_TOOLS: ReadonlyArray<ToolDef<PhotoLibrary>> = [
   {
@@ -446,6 +459,54 @@ export const PHOTO_TOOLS: ReadonlyArray<ToolDef<PhotoLibrary>> = [
     handler: async (args: CameraArgs, library) => {
       try {
         return structured(await library.listCameras({ make: args.make }));
+      } catch (err) {
+        return toolError(err);
+      }
+    },
+  },
+  {
+    name: "count_photos_by_date",
+    title: "Count Photos by Date",
+    description:
+      "How many photos and videos there are in each year or month, in one call: " +
+      '"how many photos did I take each year", "which month did I photograph Ada most", "favorites per month in 2024". ' +
+      "Use it for any question that compares periods, instead of one search per period. " +
+      "It returns numbers only and filters by one person, one album, one tag and favorites. " +
+      "Periods run oldest first, one that is not listed has none, and busiest is the period with the most. " +
+      "Archived photos are not counted. Use search_photo_metadata to get the photos themselves, for the first or " +
+      "latest one (sort, limit 1), or for what this tool cannot filter by: place, camera, rating, media type, " +
+      "several people or tags, single days.",
+    annotations: READ_ONLY,
+    inputSchema: {
+      type: "object",
+      properties: {
+        groupBy: {
+          type: "string",
+          enum: ["year", "month"],
+          description: "One count per year or per month.",
+        },
+        person: NAME("Only photos of this person (name or id). Names: list_people."),
+        album: FILTER_PROPS.album,
+        tag: NAME("Only photos with this tag (name, full path or id). Names: list_tags."),
+        favoritesOnly: FILTER_PROPS.favoritesOnly,
+        taken: {
+          type: "object",
+          additionalProperties: false,
+          description:
+            "Only these years or months, both ends included, by the date where the photo was taken.",
+          properties: {
+            from: MONTH('First year or month, e.g. "2020" or "2020-06".'),
+            to: MONTH('Last year or month, e.g. "2024" (through December) or "2024-06".'),
+          },
+        },
+      },
+      required: ["groupBy"],
+      additionalProperties: false,
+    },
+    outputSchema: dateCountsResultSchema,
+    handler: async (args: DateCountArgs, library) => {
+      try {
+        return structured(await library.countByDate(args));
       } catch (err) {
         return toolError(err);
       }

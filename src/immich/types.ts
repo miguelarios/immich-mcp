@@ -116,6 +116,21 @@ export interface PeoplePage {
   people: PersonRef[];
 }
 
+/** `GET /timeline/buckets`: one month that has photos, by the wall clock where each was taken. */
+export interface TimeBucket {
+  /** First day of the month, `YYYY-MM-DD`. */
+  timeBucket: string;
+  count: number;
+}
+
+/** What `GET /timeline/buckets` can filter by: one of each, and nothing else the searches take. */
+export interface TimeBucketFilter {
+  personId?: string;
+  albumId?: string;
+  tagId?: string;
+  isFavorite?: true;
+}
+
 export type SuggestionType =
   | "country"
   | "state"

@@ -14,6 +14,8 @@ import type {
   SuggestionType,
   Tag,
   ThumbnailSize,
+  TimeBucket,
+  TimeBucketFilter,
 } from "./types.js";
 
 type Fetch = typeof globalThis.fetch;
@@ -86,6 +88,18 @@ export class ImmichClient {
 
   listPeople(page: number, size: number): Promise<PeoplePage> {
     return this.json("GET", `/people?page=${page}&size=${size}&withHidden=false`);
+  }
+
+  /** How many timeline photos each month has. Months without any are left out. */
+  timeBuckets(filter: TimeBucketFilter): Promise<TimeBucket[]> {
+    const query = new URLSearchParams({ visibility: "timeline" });
+    for (const [key, value] of Object.entries(filter)) {
+      if (value !== undefined) query.set(key, String(value));
+    }
+    // Partners shown in the timeline count, as in the searches. Immich refuses to combine them
+    // with favorites, which are each person's own.
+    if (!filter.isFavorite) query.set("withPartners", "true");
+    return this.json("GET", `/timeline/buckets?${query}`);
   }
 
   /** The distinct values the library has for a place or camera field, optionally within a make. */
