@@ -1,5 +1,5 @@
 /**
- * Turns an Immich email and password into a read-only API key.
+ * Turns an Immich email and password into an API key with the permissions asked for.
  *
  * The password is used for one sign-in and then dropped: it is not stored,
  * logged or returned. The Immich session it opens lives only for this
@@ -7,8 +7,8 @@
  * The whole flow runs against one deadline, so a slow Immich cannot hold a
  * sign-in open for longer than that; closing the session gets its own time.
  *
- * This is the one place the server changes anything in Immich, and what it
- * changes is the person's own list of API keys, never the photo library.
+ * All it changes in Immich is the person's own list of API keys, never the
+ * photo library.
  */
 
 type Fetch = typeof globalThis.fetch;

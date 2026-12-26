@@ -19,6 +19,7 @@ import type {
 import { takenRange, wallClock } from "./dates.js";
 import { countPhotosByTag, tagCountNote } from "./tagCounts.js";
 import { containsPattern, fold, isUuid } from "./text.js";
+import { type Skipped, type TrashPlan, planTrash, restore, trash } from "./trash.js";
 import { yearlyRanges } from "./yearly.js";
 
 /** The filters every search tool accepts, in the words a model uses. */
@@ -1119,6 +1120,33 @@ export class PhotoLibrary {
         ? tagCountNote(missing, existing.length, error, unusedOnly)
         : undefined;
     return { tags: listed, count: listed.length, ...(countNote ? { countNote } : {}) };
+  }
+
+  // ----- upkeep -------------------------------------------------------------
+
+  /** What moving these photos to the trash would do. Changes nothing. */
+  planTrash(ids: string[]): Promise<TrashPlan> {
+    return planTrash(this.client, ids);
+  }
+
+  async trashPhotos(plan: TrashPlan): Promise<{
+    trashed: number;
+    keptDays: number;
+    url: string;
+    skipped?: Skipped[];
+  }> {
+    const { changed, skipped } = await trash(this.client, plan);
+    return {
+      trashed: changed,
+      keptDays: plan.keptDays,
+      url: `${this.options.publicUrl}/trash`,
+      ...(skipped.length > 0 ? { skipped } : {}),
+    };
+  }
+
+  async restorePhotos(ids: string[]): Promise<{ restored: number; skipped?: Skipped[] }> {
+    const { changed, skipped } = await restore(this.client, ids);
+    return { restored: changed, ...(skipped.length > 0 ? { skipped } : {}) };
   }
 
   // ----- shaping ------------------------------------------------------------

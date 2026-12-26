@@ -189,3 +189,26 @@ export const camerasResultSchema = v.object({
   models: v.array(v.string()),
   lenses: v.array(v.string()),
 });
+
+/** Photos an upkeep tool left as they were, grouped by reason. */
+const skippedSchema = v.optional(
+  v.pipe(
+    v.array(v.object({ reason: v.string(), ids: v.array(v.string()) })),
+    v.description("Photos that were not changed, and why. Absent when all were."),
+  ),
+);
+
+export const trashResultSchema = v.object({
+  trashed: v.pipe(v.number(), v.description("How many photos and videos are now in the trash.")),
+  keptDays: v.pipe(
+    v.number(),
+    v.description("Days Immich keeps them there before it deletes them for good."),
+  ),
+  url: v.pipe(v.string(), v.description("The trash in Immich, to look through or restore from.")),
+  skipped: skippedSchema,
+});
+
+export const restoreResultSchema = v.object({
+  restored: v.pipe(v.number(), v.description("How many photos and videos came back.")),
+  skipped: skippedSchema,
+});
