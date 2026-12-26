@@ -408,6 +408,11 @@ authorization server, and signing in means giving it a key.
   Rejected: a shortcut in `fold` for plain ASCII, which only helps the first call after a reload.
 - **Its own hostname, no path.** Discovery documents live at the origin's root; under a path on
   Immich's hostname they would need routes carved out of Immich's own URL space.
+- **A session in use is not closed to make room.** A caller keeps twenty 2025-era sessions, but only
+  ones unused for two minutes are closed to get back to that. Some clients open a session per call,
+  and closing the oldest failed calls that were running or about to start. Skipping only sessions
+  with a call running is not enough: a new one is idle until its first call. A hundred is the most
+  a caller holds; five callers with a hundred each peaked at 130 MB of the container's 256.
 - **Hand-written authorization server.** `@modelcontextprotocol/server` 2.x ships the
   resource-server half (`requireBearerAuth`, used here) but no authorization server. The routes
   are small because nothing is stored.
