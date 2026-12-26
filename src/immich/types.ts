@@ -63,6 +63,8 @@ export interface Asset {
   isTrashed?: boolean;
   visibility: AssetVisibility;
   livePhotoVideoId?: string | null;
+  /** Whose photo it is: a search also finds the photos partners share. */
+  ownerId?: string;
   exifInfo?: ExifInfo;
   people?: PersonRef[];
   tags?: TagRef[];
@@ -166,7 +168,7 @@ export interface DateFilter {
 
 export interface SearchFilter {
   /** Alternatives of which at least one must hold, besides every other field here. */
-  or?: { takenAt: DateFilter }[];
+  or?: ({ takenAt: DateFilter } | { id: { eq: string } })[];
   type?: { eq?: AssetType; in?: AssetType[] };
   visibility?: { in: AssetVisibility[] };
   isFavorite?: { eq: boolean };
