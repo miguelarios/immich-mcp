@@ -182,6 +182,7 @@ export const PHOTO_TOOLS: ReadonlyArray<ToolDef<PhotoLibrary>> = [
       "Find photos by words written IN the image, as read by Immich's OCR: receipts, signs, menus, whiteboards, " +
       'documents, screenshots, labels, license plates. Example: text "check out receipt" or "wifi password". ' +
       "Use it when the user remembers what a photo SAYS rather than what it shows. " +
+      "total is how many match in all, unless totalNote says otherwise. " +
       "Matching tolerates OCR misreadings, and each result carries the lines that matched so you can see why; " +
       "get_photo returns all the text of one photo. Newest first, paged with cursor. " +
       'A result with unavailable: ["matchedText"] did match, but its lines could not be read this time: ' +
@@ -233,8 +234,10 @@ export const PHOTO_TOOLS: ReadonlyArray<ToolDef<PhotoLibrary>> = [
       "Use it when the user names facts and describes nothing to see: " +
       '"every photo of Ada from June 2024", "videos taken in Cancún", "my 5-star photos", "everything still untagged", ' +
       '"IMG_1234", "what is in the 2019/Japan folder", or to browse a date range. ' +
-      "It returns everything that matches, newest first unless sort is oldest, paged with cursor, with the total count; " +
-      "nothing is ranked. All arguments are optional, but give at least one. " +
+      "It returns everything that matches, newest first unless sort is oldest, paged with cursor; nothing is ranked. " +
+      'total is how many match in all, so for "how many photos of Ada" pass limit 1 and read it, never page to count; ' +
+      "if totalNote is present, total is only a minimum: say so. " +
+      "All arguments are optional, but give at least one. " +
       "Use search_photos instead as soon as the user describes what the photo shows (the same filters apply there), " +
       "and search_photo_text for words written in the image.",
     annotations: READ_ONLY,

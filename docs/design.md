@@ -145,6 +145,36 @@ panel that 0.1 left out.
 - **A single `list_filter_values` tool with a `kind` argument.** One more enum to route on, and
   the answers have different shapes (people page, cameras come as three lists).
 
+# Design: how many photos match
+
+Immich's search answers carry a `total`, but it is only the size of the page: 25 for a person with
+2,000 photos. The tools passed it on as the total count, so "how many photos of Ada are there?" got
+a wrong answer, or a hundred photos at a time paged through to count them.
+
+## Decisions
+
+- **`total` comes from `POST /search/statistics`**, which takes the same `filter`. On a 3.4.2 server
+  with 150,000 assets it equalled the fully paged result for each of the filters the tools send.
+- **Counted beside the search, not after it.** A count reads every match and a page does not, so the
+  count is often the slower of the two (25 against 10 ms unfiltered, 100 to 450 against 10 for a
+  file extension, there). When the first page has no next one, its own size is the total and the
+  count is not waited for.
+- **The search never depends on the count.** Whatever goes wrong with it, the photos go out, at most
+  a second later. After a count that slow, searches do without one for a minute, so a struggling
+  database delays one search and not each of them. `total` then holds the fewest matches the page proves, and `totalNote` says that
+  it is not the total and why. `total` stays a required number because clients cache the output
+  schema, and a sentence beside it is harder to skip than a flag.
+- **`asset.statistics` is created but not required**, like `tag.read`. It only reads counts. An
+  older connection keeps working, with the note saying that signing in again fixes it. The refusal
+  is remembered for five minutes, not for good: a key can be given the permission in Immich.
+
+### Rejected
+
+- **A count tool, or a `countOnly` argument.** `limit: 1` answers the same question, and the
+  description says so.
+- **`total: null` or leaving it out** when it is unknown: invalid under the schema clients hold.
+- **A total for `search_photos`.** Context search ranks everything; nothing "matches".
+
 # Design: sign-in for a household (0.2)
 
 ## Goal
@@ -163,9 +193,9 @@ authorization server, and signing in means giving it a key.
 
 - **Email and password, used once; paste a key as the alternative.** The first version only
   accepted a pasted key, so the server never saw a password. In use that was too hard: leave the
-  page, find API Keys in Immich's settings, tick four permissions out of 170, paste. So the page
+  page, find API Keys in Immich's settings, tick the permissions one by one out of 170, paste. So the page
   now takes the Immich email and password, and `immichLogin.ts` signs in, creates the key with
-  exactly the four permissions, and signs out. The password exists in memory for that one call.
+  only the read permissions the tools use, and signs out. The password exists in memory for that one call.
   What the client holds is unchanged: the sealed key.
   - The key is named for the app and its registration (`Immich MCP (Claude · a1b2c3)`). A sign-in
     creates the new key first and only then removes the key of exactly that name, so a failed

@@ -18,6 +18,21 @@ export const photoSummarySchema = v.object({
   url: v.string(),
 });
 
+const totalEntries = {
+  total: v.pipe(
+    v.number(),
+    v.description("How many photos match in all, over every page, unless totalNote is present."),
+  ),
+  totalNote: v.optional(
+    v.pipe(
+      v.string(),
+      v.description(
+        "Present only when total is not the total but the fewest there can be, and why.",
+      ),
+    ),
+  ),
+};
+
 const appliedSchema = v.object({
   people: v.optional(v.array(v.object({ id: v.string(), name: v.string() }))),
   album: v.optional(v.object({ id: v.string(), name: v.string() })),
@@ -69,7 +84,7 @@ export const textResultSchema = v.object({
     }),
   ),
   count: v.number(),
-  total: v.number(),
+  ...totalEntries,
   nextCursor: v.nullable(v.string()),
   applied: appliedSchema,
 });
@@ -77,7 +92,7 @@ export const textResultSchema = v.object({
 export const metadataResultSchema = v.object({
   photos: v.array(photoSummarySchema),
   count: v.number(),
-  total: v.number(),
+  ...totalEntries,
   nextCursor: v.nullable(v.string()),
   applied: appliedSchema,
 });

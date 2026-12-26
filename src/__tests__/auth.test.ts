@@ -435,7 +435,7 @@ describe("signing in with an Immich email and password", () => {
 
     expect(ctx.fake.createdKeys).toHaveLength(1);
     expect(ctx.fake.createdKeys[0].name).toMatch(/^Immich MCP \(Claude · [\w-]{6}\)$/);
-    // The four the tools need, plus tag.read for the tag filters.
+    // The four the tools need, plus tag.read for the tag filters and asset.statistics for totals.
     expect(ctx.fake.createdKeys[0].permissions).toEqual(CREATED_PERMISSIONS);
     // The session opened with the password is closed again.
     expect(ctx.fake.sessions.size).toBe(0);

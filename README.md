@@ -39,8 +39,9 @@ It is **read-only**: no tool uploads, edits, moves or deletes anything, and ever
 - Immich **v3.2 or newer** (it uses the `filter` search API introduced in 3.2; tested on 3.4.2),
   with Smart Search and OCR enabled for the context and text searches.
 - An API key (Account Settings → API Keys) with at least `asset.read`, `asset.view`,
-  `person.read` and `album.read`, plus `tag.read` for the tag filters and `list_tags`. Keys made
-  by signing in get all five.
+  `person.read` and `album.read`, plus `tag.read` for the tag filters and `list_tags`, and
+  `asset.statistics` for how many photos a search matches in all. Keys made by signing in get
+  all six; an older connection gets the missing ones by reconnecting.
 
 ## Run it
 

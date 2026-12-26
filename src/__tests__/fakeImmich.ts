@@ -188,6 +188,7 @@ export interface FakeImmich {
 const json = (value: unknown, status = 200) =>
   new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
 
+/** `total` is the page's own size, as Immich 3.4 answers it: never the number of matches. */
 function page(items: Asset[], extra: Record<string, unknown> = {}) {
   return {
     albums: { total: 0, count: 0, items: [], facets: [] },
@@ -203,9 +204,12 @@ function page(items: Asset[], extra: Record<string, unknown> = {}) {
   };
 }
 
+/** What `POST /search/statistics` counts, whatever the filter: more than any page here holds. */
+export const MATCHES = 4711;
+
 export const READ_PERMISSIONS = ["asset.read", "asset.view", "person.read", "album.read"];
 /** What a key created by sign-in holds. */
-export const CREATED_PERMISSIONS = [...READ_PERMISSIONS, "tag.read"];
+export const CREATED_PERMISSIONS = [...READ_PERMISSIONS, "tag.read", "asset.statistics"];
 
 export function fakeImmich(): FakeImmich {
   const calls: Recorded[] = [];
@@ -284,6 +288,13 @@ export function fakeImmich(): FakeImmich {
     if (method === "POST" && path === "/api/search/metadata") {
       if (body?.filter?.ocr) return json(page([ASSETS[IDS.receipt]], { nextCursor: "c2" }));
       return json(page(Object.values(ASSETS), { nextCursor: body?.cursor ? null : "c1" }));
+    }
+    if (method === "POST" && path === "/api/search/statistics") {
+      const permissions = apiKeys.get(headers.get("x-api-key") ?? "") ?? [];
+      if (!permissions.includes("asset.statistics") && !permissions.includes("all")) {
+        return json({ message: "Missing required permission: asset.statistics" }, 403);
+      }
+      return json({ total: MATCHES });
     }
     if (method === "GET" && path === "/api/search/person") {
       const wanted = (search.get("name") ?? "")
