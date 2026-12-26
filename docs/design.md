@@ -60,6 +60,11 @@ three are parameters of the metadata search (`path` since 0.4), because a model 
 - **Compact summaries.** `localDateTime` is wall-clock time serialized with a misleading `Z`; it is
   returned as `takenAt` without a zone. Unnamed face clusters (empty names) are dropped from
   `people` everywhere.
+- **`list_people` ends where the names end.** Immich pages through unnamed faces too, but sorts
+  them last (3.2.0 to 3.4.2: favorites first, then named before unnamed within each group). The
+  first unnamed person who is not a favorite is therefore proof that no name follows, and
+  `nextPage` is null from there on. Rejected: gathering `limit` names per call from several Immich
+  pages, which saves nothing once the names come first.
 - **Images are capped at 5 MB** and default to the ~1440 px preview, which is enough to read a sign
   and costs far less context than the original.
 
