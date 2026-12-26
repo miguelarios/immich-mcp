@@ -104,6 +104,10 @@ Rejected:
   pages, which saves nothing once the names come first.
 - **Images are capped at 5 MB** and default to the ~1440 px preview, which is enough to read a sign
   and costs far less context than the original.
+- **Idle HTTP connections stay open for 95 s.** Traefik, like any Go proxy, keeps an idle
+  connection for reuse for 90 s, while Node closes it after 5 to 6. A request sent at the moment
+  Node closed got a 502 from the proxy, which does not repeat a POST. The proxy now always closes
+  first. A proxy that keeps connections longer than 95 s can still hit it.
 
 ## Measured against a 3.4.2 server
 

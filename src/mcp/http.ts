@@ -52,6 +52,13 @@ const MAX_SESSIONS_PER_CALLER = 20;
 /** A 2025-era session idle this long is closed; the client re-initializes. */
 const DEFAULT_SESSION_IDLE_MS = 30 * 60_000;
 
+/**
+ * How long an idle connection stays open. Longer than the 90 s a reverse proxy like Traefik keeps
+ * it for reuse, so the proxy always closes first: with Node's 5 s, a request sent just as the
+ * server closed the connection was answered 502 by the proxy.
+ */
+const KEEP_ALIVE_MS = 95_000;
+
 export type TransportConfig =
   | { kind: "stdio" }
   | {
@@ -338,6 +345,8 @@ export async function serveHttp(
         res.end();
       });
   });
+
+  server.keepAliveTimeout = KEEP_ALIVE_MS;
 
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
