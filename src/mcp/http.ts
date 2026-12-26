@@ -297,6 +297,9 @@ async function writeWebResponse(response: Response, res: ServerResponse): Promis
     res.end();
     return;
   }
+  // Node holds the headers back until the first body write, and an idle event stream writes
+  // nothing until its first keep-alive. Other bodies keep headers and first chunk together.
+  if (response.headers.get("content-type")?.startsWith("text/event-stream")) res.flushHeaders();
   const body = Readable.fromWeb(response.body as import("node:stream/web").ReadableStream);
   res.on("close", () => body.destroy());
   body.on("error", () => res.destroy());
