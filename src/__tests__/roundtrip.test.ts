@@ -95,7 +95,7 @@ describe.each<Era>(["legacy", "modern"])("immich-mcp over the wire (%s era)", (e
         idempotentHint: true,
         openWorldHint: true,
       });
-      if (tool.name !== "view_photo") expect(tool.outputSchema, tool.name).toBeDefined();
+      if (!/^view_photos?$/.test(tool.name)) expect(tool.outputSchema, tool.name).toBeDefined();
     }
   });
 
@@ -237,6 +237,50 @@ describe.each<Era>(["legacy", "modern"])("immich-mcp over the wire (%s era)", (e
     expect(caption.type).toBe("text");
     expect(caption.text).toContain("IMG_0001.jpg · 2024-06-15T07:12:00 · Playa Example");
     expect(caption.text).toContain(`${BASE}/photos/${IDS.beach}`);
+  });
+
+  it("view_photos returns every thumbnail after its id, in one call", async () => {
+    const { client, fake } = await connect(era);
+    const ids = [IDS.video, IDS.beach];
+    const result = await client.callTool({ name: "view_photos", arguments: { ids } });
+    expect(result.isError).toBeFalsy();
+    const image = { type: "image", mimeType: "image/webp", data: "/9j/4A==" };
+    expect(result.content).toEqual([
+      { type: "text", text: `${IDS.video}:` },
+      image,
+      { type: "text", text: `${IDS.beach}:` },
+      image,
+    ]);
+    expect(fake.calls.map((call) => `${call.path}?${call.search}`)).toEqual(
+      ids.map((id) => `/api/assets/${id}/thumbnail?size=thumbnail`),
+    );
+  });
+
+  it("view_photos lists what it could not show and still returns the rest", async () => {
+    const { client, fake } = await connect(era);
+    fake.respond("GET", `/api/assets/${IDS.missing}/thumbnail`, () =>
+      Response.json({ message: "Not found or no asset.view access" }, { status: 400 }),
+    );
+    const result = await client.callTool({
+      name: "view_photos",
+      arguments: { ids: [IDS.missing, IDS.beach] },
+    });
+    expect(result.isError).toBeFalsy();
+    const content = result.content as any[];
+    expect(content.map((block) => block.type)).toEqual(["text", "image", "text"]);
+    expect(content[0].text).toBe(`${IDS.beach}:`);
+    expect(content[2].text).toBe(`Not shown:\n${IDS.missing}: Not found or no asset.view access`);
+  });
+
+  it("view_photos takes 1 to 25 ids", async () => {
+    const { client, fake } = await connect(era);
+    for (const ids of [[], Array(26).fill(IDS.beach), ["IMG_0001.jpg"]]) {
+      const refused = await client
+        .callTool({ name: "view_photos", arguments: { ids } })
+        .catch(() => ({ isError: true }));
+      expect(refused.isError, String(ids.length)).toBe(true);
+    }
+    expect(fake.calls).toHaveLength(0);
   });
 
   it("refuses an argument the tool does not have, and a date that is not one", async () => {

@@ -20,6 +20,7 @@ Seven tools, chosen around workflows rather than endpoints:
 7. `list_albums` → `GET /albums`
 8. `list_tags` → `GET /tags` (0.4)
 9. `list_cameras` → `GET /search/suggestions` for make, model and lens (0.4)
+10. `view_photos` → `GET /assets/{id}/thumbnail?size=thumbnail` per photo (concurrency 6)
 
 The Immich app has separate "file name", "description" and "full path or folder" modes; here all
 three are parameters of the metadata search (`path` since 0.4), because a model looking for
@@ -121,6 +122,36 @@ Rejected:
 
 Smart search ~0.2-0.6 s warm (first call after idle ~6 s while the CLIP model loads), OCR search
 ~0.2 s, metadata search ~0.05 s, OCR lines per asset ~0.04 s, preview ~0.3 MB.
+
+# Design: looking at several photos at once
+
+Context search always has a best match, so its description tells the model to look before it
+answers. With only `view_photo`, checking a page of 20 results is 20 calls. `view_photos` takes up
+to 25 ids (a full default page of any search) and returns their thumbnails in one result.
+
+## Decisions
+
+- **A new tool, not an `ids` argument on `view_photo`.** `view_photo` would have to stop requiring
+  `id`, and "one of `id` or `ids`" cannot be said in a schema that clients handle reliably. A
+  separate tool leaves the existing one as it was, which also matters because clients may keep the
+  tool list for an hour.
+- **Thumbnails only, labelled with the id and nothing else.** The model has the date, place and
+  people from the search it took the ids from. So there is one Immich call per photo, not two.
+- **One bad photo never costs the others.** A missing, broken or slow photo is listed at the end
+  with its reason. The call fails only when the key is rejected or no photo could be read.
+- **Bounded.** 15 seconds for the whole call, 6 downloads at a time, 1 MB for one image and 2 MB
+  for all. Default thumbnails are 10-30 KB, so the byte limits only matter where an admin raised
+  the thumbnail size; what did not fit is named so the model can ask again.
+- **What it saves depends on the client.** One that calls tools one after another goes from 21
+  turns to 2. One that sends all 20 `view_photo` calls in a single turn already needs 2, and saves
+  only the text of those calls and their captions.
+
+### Rejected
+
+- **A contact sheet** (one image with all photos). It needs an image library with native code in
+  the container, and the model would have to match grid positions back to ids.
+- **Previews in a batch.** Twenty are about 6 MB and some 30,000 tokens; that is what picking from
+  thumbnails first avoids.
 
 # Design: the rest of the filters, and grouped inputs (0.4)
 
