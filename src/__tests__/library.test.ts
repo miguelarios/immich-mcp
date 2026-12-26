@@ -348,7 +348,7 @@ describe("buildFilter", () => {
       includeArchived: true,
     });
     expect(filter).toEqual({
-      personIds: { all: [IDS.ada, IDS.jose] },
+      personIds: { any: [IDS.ada], all: [IDS.ada, IDS.jose] },
       albumIds: { any: [IDS.trip] },
       city: { in: ["Playa Example"] },
       state: { in: ["Quintana Roo"] },
@@ -357,7 +357,7 @@ describe("buildFilter", () => {
       make: { in: ["Apple"] },
       model: { in: ["iPhone 15"] },
       lensModel: { in: ["XF23mmF2 R WR"] },
-      tagIds: { all: [TAGS[1].id, TAGS[3].id] },
+      tagIds: { any: [TAGS[1].id], all: [TAGS[1].id, TAGS[3].id] },
       rating: { gte: 4 },
       type: { eq: "VIDEO" },
       isFavorite: { eq: true },
@@ -382,6 +382,13 @@ describe("buildFilter", () => {
       favoritesOnly: true,
       includeArchived: true,
     });
+  });
+
+  it("sends one person or tag as before, also when it is named twice", async () => {
+    const { library } = setup();
+    const { filter } = await library.buildFilter({ people: ["ada", IDS.ada], tags: ["recetas"] });
+    expect(filter.personIds).toEqual({ all: [IDS.ada] });
+    expect(filter.tagIds).toEqual({ all: [TAGS[3].id] });
   });
 
   it("fails the whole search when one name does not resolve", async () => {
