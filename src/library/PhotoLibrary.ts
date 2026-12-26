@@ -1,4 +1,4 @@
-import { ImmichMcpError, InputError, NotFoundError } from "../errors.js";
+import { ImmichMcpError, InputError, NotFoundError, toImmichError } from "../errors.js";
 import type { ImmichClient } from "../immich/client.js";
 import type {
   Album,
@@ -82,9 +82,16 @@ export interface LibraryOptions {
   cacheTtlMs?: number;
 }
 
+/** How long a caller waits for a request someone else started before a second one starts. */
+const SHARED_WAIT_MS = 2_000;
+/** How long after a first lost request callers may share yet another; the first retry is free. */
+const SHARED_RETRY_MS = 500;
+
+/** A name list as it was last loaded, and the request that is loading it now. */
 interface Cached<T> {
-  value: T;
+  list?: T;
   expires: number;
+  loading?: { list: Promise<T>; since: number };
 }
 
 const OCR_CONCURRENCY = 8;
@@ -129,8 +136,8 @@ const tagsByPath = oncePerList((tags: Tag[]) =>
  */
 export class PhotoLibrary {
   private readonly cacheTtlMs: number;
-  private albums?: Cached<Album[]>;
-  private tags?: Cached<Tag[]>;
+  private readonly albums: Cached<Album[]> = { expires: 0 };
+  private readonly tags: Cached<Tag[]> = { expires: 0 };
   private readonly known = new Map<SuggestionType, Cached<string[]>>();
 
   constructor(
@@ -269,20 +276,77 @@ export class PhotoLibrary {
     throw new NotFoundError(`No tag matches "${value}". Call list_tags to see them.`);
   }
 
-  async listAlbums(): Promise<Album[]> {
-    const now = Date.now();
-    if (!this.albums || this.albums.expires <= now) {
-      this.albums = { value: await this.client.listAlbums(), expires: now + this.cacheTtlMs };
+  /**
+   * Callers that need a list while it is loading share that request. One lost
+   * request must not fail them all, so when it fails they share another, and when
+   * it takes over {@link SHARED_WAIT_MS} they take the first answer of two. The
+   * caller that started a request gets its error, so a caller starts at most one
+   * and there are never more than without sharing. Failures are not cached.
+   */
+  private async cached<T>(
+    cache: Cached<T>,
+    load: () => Promise<T>,
+    retryUntil?: number,
+  ): Promise<T> {
+    const running = cache.loading;
+    const first = this.joinOrLoad(cache, load);
+    if (!running || first !== running.list) return first;
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const patience = new Promise<undefined>((resolve) => {
+      const wait = running.since + SHARED_WAIT_MS - Date.now();
+      timer = setTimeout(() => resolve(undefined), wait);
+    });
+    try {
+      const list = await Promise.race([first, patience]);
+      if (list) return list;
+    } catch (err) {
+      if (isRefusal(err) || (retryUntil && Date.now() >= retryUntil)) throw err;
+      return this.cached(cache, load, retryUntil ?? Date.now() + SHARED_RETRY_MS);
+    } finally {
+      clearTimeout(timer);
     }
-    return this.albums.value;
+    // Compared by request, not by age: the timer may fire a moment early.
+    const second =
+      cache.loading === running ? this.load(cache, load) : this.joinOrLoad(cache, load);
+    return Promise.race([answerOr(first, second), answerOr(second, first)]);
   }
 
-  async listTags(): Promise<Tag[]> {
+  /** The cached list, else a request that is still young, else a new request. */
+  private joinOrLoad<T>(cache: Cached<T>, load: () => Promise<T>): Promise<T> {
+    const { list, expires, loading } = cache;
     const now = Date.now();
-    if (!this.tags || this.tags.expires <= now) {
-      let value: Tag[];
+    if (list && expires > now) return Promise.resolve(list);
+    if (loading && now - loading.since < SHARED_WAIT_MS) return loading.list;
+    return this.load(cache, load);
+  }
+
+  private load<T>(cache: Cached<T>, load: () => Promise<T>): Promise<T> {
+    const since = Date.now();
+    const expires = since + this.cacheTtlMs;
+    const run = async () => {
       try {
-        value = await this.client.listTags();
+        const list = await load();
+        // An older request that answers last must not replace the newer list.
+        if (expires >= cache.expires) Object.assign(cache, { list, expires });
+        return list;
+      } finally {
+        if (cache.loading === loading) cache.loading = undefined;
+      }
+    };
+    const loading = { list: run(), since };
+    cache.loading = loading;
+    return loading.list;
+  }
+
+  listAlbums(): Promise<Album[]> {
+    return this.cached(this.albums, () => this.client.listAlbums());
+  }
+
+  listTags(): Promise<Tag[]> {
+    return this.cached(this.tags, async () => {
+      try {
+        return await this.client.listTags();
       } catch (err) {
         if (err instanceof ImmichMcpError && err.code === "FORBIDDEN") {
           throw new ImmichMcpError(
@@ -294,18 +358,16 @@ export class PhotoLibrary {
         }
         throw err;
       }
-      this.tags = { value, expires: now + this.cacheTtlMs };
-    }
-    return this.tags.value;
+    });
   }
 
-  private async knownValues(kind: SuggestionType): Promise<string[]> {
-    const now = Date.now();
-    const cached = this.known.get(kind);
-    if (cached && cached.expires > now) return cached.value;
-    const value = (await this.client.suggestions(kind)).filter(Boolean);
-    this.known.set(kind, { value, expires: now + this.cacheTtlMs });
-    return value;
+  private knownValues(kind: SuggestionType): Promise<string[]> {
+    let cache = this.known.get(kind);
+    if (!cache) {
+      cache = { expires: 0 };
+      this.known.set(kind, cache);
+    }
+    return this.cached(cache, async () => (await this.client.suggestions(kind)).filter(Boolean));
   }
 
   /** Builds Immich's `filter` object and reports what each name resolved to. */
@@ -692,6 +754,19 @@ function personEntry(person: PersonRef) {
     ...(person.birthDate ? { birthDate: person.birthDate } : {}),
     ...(person.isFavorite ? { isFavorite: true } : {}),
   };
+}
+
+/** Immich refused the key: asking again gets the same answer. */
+function isRefusal(err: unknown): boolean {
+  return ["AUTH_FAILED", "FORBIDDEN"].includes(toImmichError(err).code);
+}
+
+/** What `request` answers or, if it was lost, what `other` does. After a timeout nobody waits on. */
+function answerOr<T>(request: Promise<T>, other: Promise<T>): Promise<T> {
+  return request.catch((err) => {
+    if (isRefusal(err) || toImmichError(err).code === "TIMEOUT") throw err;
+    return other;
+  });
 }
 
 /** OCR lines in reading order: top to bottom, then left to right. */
