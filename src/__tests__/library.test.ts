@@ -323,12 +323,13 @@ describe("name caches", () => {
 });
 
 describe("buildFilter", () => {
-  it("defaults to timeline photos and videos only", async () => {
+  it("defaults to timeline photos and videos only, none from the trash", async () => {
     const { library } = setup();
     const { filter, applied } = await library.buildFilter({});
     expect(filter).toEqual({
       type: { in: ["IMAGE", "VIDEO"] },
       visibility: { in: ["timeline"] },
+      trashedAt: { eq: null },
     });
     expect(applied).toEqual({});
   });
@@ -394,6 +395,7 @@ describe("buildFilter", () => {
       type: { eq: "VIDEO" },
       isFavorite: { eq: true },
       visibility: { in: ["timeline", "archive"] },
+      trashedAt: { eq: null },
     });
     expect(applied.people).toEqual([
       { id: IDS.ada, name: "Ada Lovelace" },
