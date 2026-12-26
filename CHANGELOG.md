@@ -1,5 +1,47 @@
 # Changelog
 
+## 0.5.0 (2026-12-26)
+
+Questions that took dozens of calls now take one, and searches hold up better when Immich or the
+network does not. Nothing to configure or migrate.
+
+**To do once:** sign in again from each connected app to get true totals. They need one more read
+permission, `asset.statistics`, which older keys lack. Until then everything else works, and a note
+in the results says why a total is missing.
+
+New:
+
+- `view_photos` shows up to 25 photos as thumbnails in one call, to pick the right one.
+- `count_photos_by_date` counts photos per year or month, for everything or for one person, album
+  or tag.
+- `list_places` lists the countries, states and cities you have photos from.
+- `taken: {everyYear: "12-25"}` finds the same days of every year in one search. It also takes a
+  month (`"07"`) or a range (`"12-24..01-02"`).
+- `list_people` takes `with`: who shares photos with that person, most first.
+- `list_tags` takes `photoCounts` and `unusedOnly`: how many photos carry each tag, and which tags
+  no photo uses (#21).
+
+Changed:
+
+- `total` in `search_photo_metadata` and `search_photo_text` is how many photos match in all. It
+  used to be the size of the page.
+- Searches and their totals leave out photos in the trash.
+- `list_people` says there is no next page once the names end, instead of paging through unnamed
+  faces.
+
+Faster and steadier:
+
+- Searches for two or more people or tags start from one of them, not from the whole library.
+- Names are prepared for matching once per loaded list, so a search by name no longer holds up
+  other callers in a very large library.
+- Each list of names is loaded once, however many searches need it at that moment.
+- A stuck or dropped side lookup no longer fails a finished search. The result names what is
+  missing under `unavailable`.
+- Calls after a short pause no longer fail with a 502 behind a reverse proxy such as Traefik: idle
+  connections stay open for 95 seconds.
+- Sessions in use are no longer closed when one person opens more than twenty at once.
+- Event streams for 2025-era clients answer at once instead of after 15 seconds.
+
 ## 0.4.2 (2026-12-10)
 
 Sign-in fixes from the security review. Nothing to configure or migrate.
