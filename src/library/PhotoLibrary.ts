@@ -15,6 +15,7 @@ import type {
   ThumbnailSize,
 } from "../immich/types.js";
 import { takenRange, wallClock } from "./dates.js";
+import { countPhotosByTag, tagCountNote } from "./tagCounts.js";
 import { containsPattern, fold, isUuid } from "./text.js";
 
 /** The filters every search tool accepts, in the words a model uses. */
@@ -845,6 +846,45 @@ export class PhotoLibrary {
     ]);
     const sorted = (values: string[]) => [...values].sort((a, b) => a.localeCompare(b));
     return { makes: sorted(makes), models: sorted(models), lenses: sorted(lenses) };
+  }
+
+  /**
+   * `findTags` with a photo count on each tag, or only the tags with none. The names always come
+   * back; a tag Immich gave no count for goes without one, and `countNote` says so. Such a tag is
+   * never listed as unused.
+   */
+  async findTagsWithCounts(args: {
+    name?: string;
+    limit: number;
+    unusedOnly?: boolean;
+    /** The longest the counting may hold up the names. */
+    totalMs?: number;
+  }) {
+    const { name, limit, unusedOnly, totalMs } = args;
+    const { tags } = await this.findTags({
+      name,
+      limit: unusedOnly ? Number.POSITIVE_INFINITY : limit,
+    });
+    const { counts, gone, error } = await countPhotosByTag(
+      this.client,
+      tags.map((tag) => tag.id),
+      { totalMs, ...(unusedOnly ? { enoughUnused: limit } : {}) },
+    );
+    const existing = tags.filter((tag) => !gone.has(tag.id));
+    if (unusedOnly && error && counts.size === 0) throw error;
+
+    const counted = existing.map((tag) => {
+      const photoCount = counts.get(tag.id);
+      return photoCount === undefined ? tag : { ...tag, photoCount };
+    });
+    const matching = unusedOnly ? counted.filter((tag) => counts.get(tag.id) === 0) : counted;
+    const listed = matching.slice(0, limit);
+    const missing = existing.length - counts.size;
+    const countNote =
+      missing > 0 || matching.length > limit
+        ? tagCountNote(missing, existing.length, error, unusedOnly)
+        : undefined;
+    return { tags: listed, count: listed.length, ...(countNote ? { countNote } : {}) };
   }
 
   // ----- shaping ------------------------------------------------------------

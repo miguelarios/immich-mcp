@@ -153,6 +153,25 @@ panel that 0.1 left out.
 - **`tag.read` is created but not required.** Sign-in creates keys with it. A key without it (a
   0.3 connection, or a pasted key) keeps working for everything else and gets a message on the
   tag filters that says to sign in again.
+- **`list_tags` counts photos, and finds the tags no photo uses** (#21), in one call instead of a
+  search per tag.
+  - *One `GET /timeline/buckets?tagId=` per tag, summed.* Immich 3.4 has no request that counts
+    several tags. This one needs only `asset.read` and `tag.read`; `POST /search/statistics` is as
+    exact but needs `asset.statistics`, and #21 rules out a new permission. It counts what the
+    searches find by default: the timeline, nested tags included, no archived, hidden or locked items.
+  - *Trashed photos are not counted*, as #21 asks. The searches do return them today, so a tag on
+    a trashed photo counts lower here than there.
+  - *Counted when asked for, or when `name` narrows the list.* A plain `list_tags` is how a model
+    looks up names and stays one cached request; counting 200 tags costs 200 more. The counts are
+    not cached: they are asked for right after retagging.
+  - *Four requests at a time*, because Immich shares ten database connections among everyone.
+  - *Unknown is never zero.* A tag that was not counted has no `photoCount`, is never listed as
+    unused, and `countNote` says how many there are. A count that takes five seconds is given up
+    together with its quarter of the work, and all counting ends after 25 seconds, or after one
+    when nobody asked for counts and only `name` was given. Names come back
+    whatever happens; `unusedOnly` fails if nothing could be counted. Accepted: a request given
+    up on runs until `IMMICH_TIMEOUT_MS`, at most four per call.
+  - *A tag deleted since the list was cached is left out*: Immich answers that it is not found.
 
 - **Still three search tools, not one with a search-type option.** Immich's search bar has one
   text box, so it needs a selector, and its placeholder changes with the selection. A tool has no
