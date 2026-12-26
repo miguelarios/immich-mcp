@@ -69,7 +69,7 @@ export interface Asset {
 }
 
 export interface SearchAssetPage {
-  /** For smart search this is the page size, not the size of the result set. */
+  /** How many items are on this page, like `count`; never the number of matches. */
   total: number;
   count: number;
   items: Asset[];
@@ -116,6 +116,21 @@ export interface PeoplePage {
   people: PersonRef[];
 }
 
+/** `GET /timeline/buckets`: one month that has photos, by the wall clock where each was taken. */
+export interface TimeBucket {
+  /** First day of the month, `YYYY-MM-DD`. */
+  timeBucket: string;
+  count: number;
+}
+
+/** What `GET /timeline/buckets` can filter by: one of each, and nothing else the searches take. */
+export interface TimeBucketFilter {
+  personId?: string;
+  albumId?: string;
+  tagId?: string;
+  isFavorite?: true;
+}
+
 export type SuggestionType =
   | "country"
   | "state"
@@ -123,6 +138,9 @@ export type SuggestionType =
   | "camera-make"
   | "camera-model"
   | "camera-lens-model";
+
+/** Narrows suggestions to photos with exactly these values. */
+export type SuggestionScope = { make?: string; country?: string; state?: string };
 
 export type ThumbnailSize = "thumbnail" | "preview";
 
@@ -147,6 +165,8 @@ export interface DateFilter {
 }
 
 export interface SearchFilter {
+  /** Alternatives of which at least one must hold, besides every other field here. */
+  or?: { takenAt: DateFilter }[];
   type?: { eq?: AssetType; in?: AssetType[] };
   visibility?: { in: AssetVisibility[] };
   isFavorite?: { eq: boolean };
@@ -167,6 +187,8 @@ export interface SearchFilter {
   albumIds?: IdsFilter;
   tagIds?: IdsFilter;
   takenAt?: DateFilter;
+  /** `eq: null` means not in the trash. */
+  trashedAt?: { eq: null };
 }
 
 export type SearchOrderField = "fileCreatedAt" | "localDateTime" | "fileSizeInBytes" | "rating";

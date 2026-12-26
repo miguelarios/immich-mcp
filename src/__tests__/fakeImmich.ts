@@ -5,7 +5,7 @@
  * shapes (paths, query strings, filter bodies, headers) are asserted exactly
  * as they would reach a server. Every name and place here is a placeholder.
  */
-import type { Album, Asset, OcrLine, PersonRef, Tag } from "../immich/types.js";
+import type { Album, Asset, OcrLine, PersonRef, Tag, TimeBucket } from "../immich/types.js";
 
 export const IDS = {
   beach: "11111111-1111-4111-8111-111111111111",
@@ -148,6 +148,15 @@ export const TAGS: Tag[] = [
   { id: "74747474-7474-4747-8747-747474747474", name: "Recetas", value: "Recetas" },
 ];
 
+/** Newest first, as Immich answers. */
+export const TIME_BUCKETS: TimeBucket[] = [
+  { timeBucket: "2024-07-01", count: 4 },
+  { timeBucket: "2024-06-01", count: 30 },
+  { timeBucket: "2023-12-01", count: 5 },
+  { timeBucket: "2023-01-01", count: 7 },
+  { timeBucket: "2021-08-01", count: 2 },
+];
+
 export interface Recorded {
   method: string;
   path: string;
@@ -188,6 +197,7 @@ export interface FakeImmich {
 const json = (value: unknown, status = 200) =>
   new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
 
+/** `total` is the page's own size, as Immich 3.4 answers it: never the number of matches. */
 function page(items: Asset[], extra: Record<string, unknown> = {}) {
   return {
     albums: { total: 0, count: 0, items: [], facets: [] },
@@ -203,9 +213,12 @@ function page(items: Asset[], extra: Record<string, unknown> = {}) {
   };
 }
 
+/** What `POST /search/statistics` counts, whatever the filter: more than any page here holds. */
+export const MATCHES = 4711;
+
 export const READ_PERMISSIONS = ["asset.read", "asset.view", "person.read", "album.read"];
 /** What a key created by sign-in holds. */
-export const CREATED_PERMISSIONS = [...READ_PERMISSIONS, "tag.read"];
+export const CREATED_PERMISSIONS = [...READ_PERMISSIONS, "tag.read", "asset.statistics"];
 
 export function fakeImmich(): FakeImmich {
   const calls: Recorded[] = [];
@@ -285,6 +298,13 @@ export function fakeImmich(): FakeImmich {
       if (body?.filter?.ocr) return json(page([ASSETS[IDS.receipt]], { nextCursor: "c2" }));
       return json(page(Object.values(ASSETS), { nextCursor: body?.cursor ? null : "c1" }));
     }
+    if (method === "POST" && path === "/api/search/statistics") {
+      const permissions = apiKeys.get(headers.get("x-api-key") ?? "") ?? [];
+      if (!permissions.includes("asset.statistics") && !permissions.includes("all")) {
+        return json({ message: "Missing required permission: asset.statistics" }, 403);
+      }
+      return json({ total: MATCHES });
+    }
     if (method === "GET" && path === "/api/search/person") {
       const wanted = (search.get("name") ?? "")
         .normalize("NFD")
@@ -311,6 +331,13 @@ export function fakeImmich(): FakeImmich {
         return json(values.filter((model) => model.startsWith("iPhone") === apple));
       }
       return json(values);
+    }
+    if (method === "GET" && path === "/api/timeline/buckets") {
+      // As Immich does: other people's photos cannot be combined with favorites.
+      if (search.get("withPartners") === "true" && search.has("isFavorite")) {
+        return json({ message: "Only non-favorited assets can be requested for other users" }, 400);
+      }
+      return json(TIME_BUCKETS);
     }
     if (method === "GET" && path === "/api/tags") {
       const permissions = apiKeys.get(headers.get("x-api-key") ?? "") ?? [];

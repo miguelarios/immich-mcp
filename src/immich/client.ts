@@ -8,11 +8,15 @@ import type {
   OcrLine,
   PeoplePage,
   PersonRef,
+  SearchFilter,
   SearchResponse,
   SmartSearchRequest,
+  SuggestionScope,
   SuggestionType,
   Tag,
   ThumbnailSize,
+  TimeBucket,
+  TimeBucketFilter,
 } from "./types.js";
 
 type Fetch = typeof globalThis.fetch;
@@ -59,11 +63,16 @@ export class ImmichClient {
   }
 
   smartSearch(body: SmartSearchRequest): Promise<SearchResponse> {
-    return this.json("POST", "/search/smart", body);
+    return retryDropped(() => this.json("POST", "/search/smart", body));
   }
 
   metadataSearch(body: MetadataSearchRequest): Promise<SearchResponse> {
-    return this.json("POST", "/search/metadata", body);
+    return retryDropped(() => this.json("POST", "/search/metadata", body));
+  }
+
+  /** How many assets a filter matches, over all pages. Needs `asset.statistics`. */
+  countAssets(filter: SearchFilter): Promise<{ total: number }> {
+    return this.json("POST", "/search/statistics", { filter });
   }
 
   getAsset(id: string): Promise<Asset> {
@@ -71,12 +80,12 @@ export class ImmichClient {
   }
 
   getAssetOcr(id: string): Promise<OcrLine[]> {
-    return this.json("GET", `/assets/${encodeURIComponent(id)}/ocr`);
+    return retryDropped(() => this.json("GET", `/assets/${encodeURIComponent(id)}/ocr`));
   }
 
   /** Albums the asset belongs to. */
   getAlbumsForAsset(assetId: string): Promise<Album[]> {
-    return this.json("GET", `/albums?assetId=${encodeURIComponent(assetId)}`);
+    return retryDropped(() => this.json("GET", `/albums?assetId=${encodeURIComponent(assetId)}`));
   }
 
   listAlbums(): Promise<Album[]> {
@@ -92,11 +101,41 @@ export class ImmichClient {
     return this.json("GET", `/people?page=${page}&size=${size}&withHidden=false`);
   }
 
+  /** How many timeline photos each month has. Months without any are left out. */
+  timeBuckets(filter: TimeBucketFilter): Promise<TimeBucket[]> {
+    const query = new URLSearchParams({ visibility: "timeline" });
+    for (const [key, value] of Object.entries(filter)) {
+      if (value !== undefined) query.set(key, String(value));
+    }
+    // Partners shown in the timeline count, as in the searches. Immich refuses to combine them
+    // with favorites, which are each person's own.
+    if (!filter.isFavorite) query.set("withPartners", "true");
+    return this.json("GET", `/timeline/buckets?${query}`);
+  }
+
   /** The distinct values the library has for a place or camera field, optionally within a make. */
-  suggestions(type: SuggestionType, scope: { make?: string } = {}): Promise<string[]> {
+  suggestions(type: SuggestionType, scope: SuggestionScope = {}): Promise<string[]> {
     const query = new URLSearchParams({ type });
-    if (scope.make) query.set("make", scope.make);
+    // URLSearchParams would send an absent value as the text "undefined".
+    for (const [key, value] of Object.entries(scope)) if (value) query.set(key, value);
     return this.json("GET", `/search/suggestions?${query}`);
+  }
+
+  /**
+   * How many timeline assets carry a tag or one nested under it, trashed ones left out. Summed
+   * over the timeline's months, because this needs only `asset.read` and `tag.read`, where
+   * `/search/statistics` needs a permission that keys made by signing in may lack.
+   */
+  async countTimelineAssets(tagId: string): Promise<number> {
+    const query = new URLSearchParams({ tagId, visibility: "timeline" });
+    const months = await this.json<{ count: number }[]>("GET", `/timeline/buckets?${query}`);
+    const total = Array.isArray(months)
+      ? months.reduce((sum, month) => sum + month.count, 0)
+      : Number.NaN;
+    if (!Number.isInteger(total)) {
+      throw new ImmichMcpError("UPSTREAM_ERROR", "Immich answered a tag's count without numbers.");
+    }
+    return total;
   }
 
   /** Every tag of the key's owner. Needs `tag.read`. */
@@ -136,12 +175,19 @@ export class ImmichClient {
       await response.body?.cancel().catch(() => undefined);
       throw tooBig(declared);
     }
-    return { mimeType, data: await readCapped(response, maxBytes, tooBig) };
+    const data = await readCapped(response, maxBytes, tooBig).catch((err) => {
+      throw err instanceof ImmichMcpError ? err : this.networkError(err);
+    });
+    return { mimeType, data };
   }
 
   private async json<T>(method: string, path: string, body?: unknown): Promise<T> {
     const response = await this.request(method, path, body, "application/json");
-    return (await response.json()) as T;
+    // Read apart from parsing: a connection can also drop halfway through the body.
+    const text = await response.text().catch((err) => {
+      throw this.networkError(err);
+    });
+    return JSON.parse(text) as T;
   }
 
   private async request(
@@ -164,20 +210,48 @@ export class ImmichClient {
         signal: AbortSignal.timeout(this.config.timeoutMs),
       });
     } catch (err) {
-      const name = err instanceof Error ? err.name : "";
-      if (name === "TimeoutError" || name === "AbortError") {
-        throw new ImmichMcpError(
-          "TIMEOUT",
-          `Immich did not answer within ${this.config.timeoutMs} ms.`,
-          true,
-        );
-      }
-      const cause = err instanceof Error ? err.message : String(err);
-      throw new ImmichMcpError("CONNECTION_FAILED", `Could not reach Immich: ${cause}`, true);
+      throw this.networkError(err);
     }
 
     if (response.ok) return response;
     throw await toHttpError(response);
+  }
+
+  /** What `fetch`, or reading its body, throws when no whole answer arrived. */
+  private networkError(err: unknown): ImmichMcpError {
+    const name = err instanceof Error ? err.name : "";
+    if (name === "TimeoutError" || name === "AbortError") {
+      return new ImmichMcpError(
+        "TIMEOUT",
+        `Immich did not answer within ${this.config.timeoutMs} ms.`,
+        true,
+      );
+    }
+    const message = err instanceof Error ? err.message : String(err);
+    const failure = new ImmichMcpError(
+      "CONNECTION_FAILED",
+      `Could not reach Immich: ${message}`,
+      true,
+    );
+    failure.cause = err;
+    return failure;
+  }
+}
+
+/**
+ * Runs a read again, once, when its connection dropped: a kept-alive connection
+ * that Immich had just closed, or a restart. Never after a timeout, connecting
+ * included, which would double the wait. Only for calls that change nothing;
+ * sign-in, which creates keys, has its own fetch and does not come through here.
+ */
+async function retryDropped<T>(read: () => Promise<T>): Promise<T> {
+  try {
+    return await read();
+  } catch (err) {
+    if (!(err instanceof ImmichMcpError) || err.code !== "CONNECTION_FAILED") throw err;
+    const { code } = ((err.cause as Error | undefined)?.cause ?? {}) as { code?: unknown };
+    if (/TIMEOUT|TIMEDOUT/.test(String(code))) throw err;
+    return read();
   }
 }
 

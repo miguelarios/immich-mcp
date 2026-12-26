@@ -13,7 +13,7 @@ import { PhotoLibrary } from "../library/PhotoLibrary.js";
 import { DESCRIPTION, INSTRUCTIONS, WEBSITE_URL, createServer } from "../main.js";
 import { serveHttp } from "../mcp/tools.js";
 import { PHOTO_TOOLS } from "../tools/index.js";
-import { BASE, IDS, fakeImmich } from "./fakeImmich.js";
+import { BASE, IDS, MATCHES, READ_PERMISSIONS, fakeImmich } from "./fakeImmich.js";
 
 type Era = "legacy" | "modern";
 
@@ -137,6 +137,21 @@ describe.each<Era>(["legacy", "modern"])("immich-mcp over the wire (%s era)", (e
     expect(fake.callsTo("POST", "/api/search/smart")[0].body.size).toBe(20);
   });
 
+  it("search_photo_metadata gives the real total, or says it could not be counted", async () => {
+    const { client, fake } = await connect(era);
+    const search = async () =>
+      (await client.callTool({ name: "search_photo_metadata", arguments: { limit: 1 } }))
+        .structuredContent as any;
+    const counted = await search();
+    expect(counted.total).toBe(MATCHES);
+    expect(counted).not.toHaveProperty("totalNote");
+    fake.apiKeys.set("k", READ_PERMISSIONS);
+    const refused = await search();
+    // `total` stays a number: clients may still hold the schema that requires one.
+    expect(refused.total).toBe(4);
+    expect(refused.totalNote).toContain("NOT the total");
+  });
+
   it("search_photo_text returns the matched lines", async () => {
     const { client } = await connect(era);
     const result = await client.callTool({
@@ -144,6 +159,24 @@ describe.each<Era>(["legacy", "modern"])("immich-mcp over the wire (%s era)", (e
       arguments: { text: "receipt" },
     });
     expect((result.structuredContent as any).photos[0].matchedText).toContain("Receipt #4411");
+  });
+
+  it("an answer that lacks a side lookup passes its output schema", async () => {
+    const { client, fake } = await connect(era);
+    const down = () => new Response("", { status: 503 });
+    fake.respond("GET", "/api/albums", down);
+    fake.respond("GET", `/api/assets/${IDS.receipt}/ocr`, down);
+    const search = await client.callTool({
+      name: "search_photo_text",
+      arguments: { text: "receipt" },
+    });
+    expect((search.structuredContent as any).photos[0].unavailable).toEqual(["matchedText"]);
+    const photo = await client.callTool({ name: "get_photo", arguments: { id: IDS.receipt } });
+    expect(photo.structuredContent).toMatchObject({ albums: [], unavailable: ["albums", "text"] });
+    // Clients cache the schema: a field it has always required must stay required.
+    const { tools } = await client.listTools();
+    const required = tools.find((tool) => tool.name === "get_photo")?.outputSchema?.required;
+    expect(required).toContain("albums");
   });
 
   it("validates arguments before the handler runs", async () => {
@@ -160,6 +193,25 @@ describe.each<Era>(["legacy", "modern"])("immich-mcp over the wire (%s era)", (e
       expect(failed).toBe(true);
     }
     expect(fake.calls).toHaveLength(0);
+  });
+
+  it("list_places passes its output schema and refuses arguments it does not have", async () => {
+    const { client, fake } = await connect(era);
+    const list = (args: Record<string, unknown>) =>
+      client.callTool({ name: "list_places", arguments: args });
+    expect((await list({})).structuredContent).toEqual({
+      countries: ["Mexico", "Switzerland", "United States"],
+      totals: { countries: 3 },
+    });
+    const cut = await list({ country: "mexico", limit: 1 });
+    expect(cut.isError).toBeFalsy();
+    expect((cut.structuredContent as any).note).toContain("Not complete");
+    const sent = fake.calls.length;
+    for (const args of [{ city: "Zürich" }, { limit: 501 }, { country: "" }]) {
+      const refused = await list(args).catch(() => ({ isError: true }));
+      expect(refused.isError, JSON.stringify(args)).toBe(true);
+    }
+    expect(fake.calls).toHaveLength(sent);
   });
 
   it("reports a domain error as a readable tool error", async () => {
@@ -246,6 +298,24 @@ describe.each<Era>(["legacy", "modern"])("immich-mcp over the wire (%s era)", (e
     expect(fake.calls).toHaveLength(before);
   });
 
+  it("takes the same days of every year, and refuses days that are not", async () => {
+    const { client, fake } = await connect(era);
+    const search = (everyYear: string) =>
+      client
+        .callTool({ name: "search_photo_metadata", arguments: { taken: { everyYear } } })
+        .catch((error) => ({ isError: true, structuredContent: undefined, error }));
+    const found = await search("12-24..01-02");
+    expect((found.structuredContent as any).applied.everyYear).toMatchObject({
+      days: "12-24..01-02",
+      firstYear: 1900,
+    });
+    const before = fake.calls.length;
+    for (const bad of ["07/04", "02-30", "07-10..07-04"]) {
+      expect((await search(bad)).isError).toBe(true);
+    }
+    expect(fake.calls).toHaveLength(before);
+  });
+
   it("list_tags and list_cameras pass their output schemas", async () => {
     const { client } = await connect(era);
     const tags = await client.callTool({ name: "list_tags", arguments: { name: "travel" } });
@@ -255,6 +325,35 @@ describe.each<Era>(["legacy", "modern"])("immich-mcp over the wire (%s era)", (e
     ]);
     const cameras = await client.callTool({ name: "list_cameras", arguments: {} });
     expect((cameras.structuredContent as any).makes).toEqual(["Apple", "FUJIFILM"]);
+  });
+
+  it("count_photos_by_date passes its output schema and refuses what it cannot filter by", async () => {
+    const { client, fake } = await connect(era);
+    const count = (args: Record<string, unknown>) =>
+      client.callTool({ name: "count_photos_by_date", arguments: args });
+    const result = await count({ groupBy: "year", person: "ada", taken: { from: "2023" } });
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toEqual({
+      counts: { "2023": 12, "2024": 34 },
+      total: 46,
+      busiest: { period: "2024", count: 34 },
+      applied: {
+        people: [{ id: IDS.ada, name: "Ada Lovelace" }],
+        months: { from: "2023-01" },
+      },
+    });
+    const sent = fake.calls.length;
+    for (const args of [
+      {},
+      { groupBy: "day" },
+      { groupBy: "year", place: { city: "Texas" } },
+      { groupBy: "year", mediaType: "video" },
+      { groupBy: "month", taken: { from: "2024-06-15" } },
+      { groupBy: "month", taken: { from: "2024-13" } },
+    ]) {
+      expect((await count(args)).isError, JSON.stringify(args)).toBe(true);
+    }
+    expect(fake.calls).toHaveLength(sent);
   });
 
   it("get_photo for an unknown id is NOT_FOUND", async () => {

@@ -10,9 +10,11 @@ import {
   albumsResultSchema,
   camerasResultSchema,
   contextResultSchema,
+  dateCountsResultSchema,
   metadataResultSchema,
   peopleResultSchema,
   photoDetailSchema,
+  placesResultSchema,
   tagsResultSchema,
   textResultSchema,
 } from "./schemas.js";
@@ -42,7 +44,7 @@ const FILTER_PROPS = {
     type: "object",
     additionalProperties: false,
     description:
-      "Where it was taken. Give any of the three; each narrows the others. Spelling, case and accents need not match.",
+      "Where it was taken. Give any of the three; each narrows the others. Spelling, case and accents need not match. Names: list_places.",
     properties: {
       city: NAME('City where it was taken, e.g. "Cancún".'),
       state: NAME('State, province or region where it was taken, e.g. "Texas".'),
@@ -62,6 +64,13 @@ const FILTER_PROPS = {
       to: DATE(
         'Taken on or before the end of this period: "2024" means through December 31, 2024.',
       ),
+      everyYear: {
+        type: "string",
+        pattern: "^\\d{2}(-\\d{2})?(\\.\\.\\d{2}(-\\d{2})?)?$",
+        description:
+          'The same days in every year, month first: a day ("12-25"), a month ("07") or a range ("12-24..01-02"). ' +
+          "One call covers all years up to today; from and to limit them. Lists stay newest first: page on for earlier years.",
+      },
     },
   },
   camera: {
@@ -109,6 +118,10 @@ const FILTER_PROPS = {
   },
 } as const;
 
+/** A year or a month: Immich's timeline counts by month, so a day cannot narrow it. */
+const MONTH = (description: string) =>
+  ({ type: "string", pattern: "^\\d{4}(-(0[1-9]|1[0-2]))?$", description }) as const;
+
 const LIMIT = (max: number, fallback: number) => ({
   type: "integer",
   minimum: 1,
@@ -138,9 +151,18 @@ type PhotoArgs = { id: string; includeText?: boolean };
 type ViewArgs = { id: string; size?: "thumbnail" | "preview" };
 type ViewManyArgs = { ids: string[] };
 type PeopleArgs = { name?: string; limit?: number; page?: number };
+type PlaceArgs = { country?: string; state?: string; name?: string; limit?: number };
 type AlbumArgs = { name?: string; limit?: number };
-type TagArgs = { name?: string; limit?: number };
+type TagArgs = { name?: string; limit?: number; photoCounts?: boolean; unusedOnly?: boolean };
 type CameraArgs = { make?: string };
+type DateCountArgs = {
+  groupBy: "year" | "month";
+  person?: string;
+  album?: string;
+  tag?: string;
+  favoritesOnly?: boolean;
+  taken?: { from?: string; to?: string };
+};
 
 export const PHOTO_TOOLS: ReadonlyArray<ToolDef<PhotoLibrary>> = [
   {
@@ -189,8 +211,11 @@ export const PHOTO_TOOLS: ReadonlyArray<ToolDef<PhotoLibrary>> = [
       "Find photos by words written IN the image, as read by Immich's OCR: receipts, signs, menus, whiteboards, " +
       'documents, screenshots, labels, license plates. Example: text "check out receipt" or "wifi password". ' +
       "Use it when the user remembers what a photo SAYS rather than what it shows. " +
+      "total is how many match in all, unless totalNote says otherwise. " +
       "Matching tolerates OCR misreadings, and each result carries the lines that matched so you can see why; " +
       "get_photo returns all the text of one photo. Newest first, paged with cursor. " +
+      'A result with unavailable: ["matchedText"] did match, but its lines could not be read this time: ' +
+      "do not say it has no text; get_photo may get them. " +
       "Use search_photos instead when the user describes how the photo looks, and search_photo_metadata for " +
       "its file name or the description someone typed on it in Immich (neither is text in the image).",
     annotations: READ_ONLY,
@@ -238,8 +263,10 @@ export const PHOTO_TOOLS: ReadonlyArray<ToolDef<PhotoLibrary>> = [
       "Use it when the user names facts and describes nothing to see: " +
       '"every photo of Ada from June 2024", "videos taken in Cancún", "my 5-star photos", "everything still untagged", ' +
       '"IMG_1234", "what is in the 2019/Japan folder", or to browse a date range. ' +
-      "It returns everything that matches, newest first unless sort is oldest, paged with cursor, with the total count; " +
-      "nothing is ranked. All arguments are optional, but give at least one. " +
+      "It returns everything that matches, newest first unless sort is oldest, paged with cursor; nothing is ranked. " +
+      'total is how many match in all, so for "how many photos of Ada" pass limit 1 and read it, never page to count; ' +
+      "if totalNote is present, total is only a minimum: say so. " +
+      "All arguments are optional, but give at least one. " +
       "Use search_photos instead as soon as the user describes what the photo shows (the same filters apply there), " +
       "and search_photo_text for words written in the image.",
     annotations: READ_ONLY,
@@ -287,7 +314,9 @@ export const PHOTO_TOOLS: ReadonlyArray<ToolDef<PhotoLibrary>> = [
     description:
       "Everything known about one photo or video from a search result: when (local and UTC) and where (place and " +
       "coordinates) it was taken, camera and lens, star rating, people, albums, tags, description, file path, and all " +
-      "the text OCR read from it. Use it to answer a question about one photo; to SEE the photo use view_photo.",
+      "the text OCR read from it. Use it to answer a question about one photo; to SEE the photo use view_photo. " +
+      "If unavailable names albums or text, that part could not be read this time (albums is then empty): say so " +
+      "rather than that there is none, or call again.",
     annotations: READ_ONLY,
     inputSchema: {
       type: "object",
@@ -401,20 +430,27 @@ export const PHOTO_TOOLS: ReadonlyArray<ToolDef<PhotoLibrary>> = [
     title: "List People",
     description:
       "Named people Immich recognizes by face, with their ids. Pass name to look someone up " +
-      "(accent- and case-insensitive). Use it when a people filter reports no match or several.",
+      "(accent- and case-insensitive). Use it when a people filter reports no match or several. " +
+      "Favorites come first, then whoever is in the most photos. " +
+      'Pass with for "who is in photos with Ada": the people who share photos with her, most first.',
     annotations: READ_ONLY,
     inputSchema: {
       type: "object",
       properties: {
         name: { type: "string", minLength: 1, description: "Part of a name to look up." },
+        with: NAME("One person, by name or id. Not combined with name or page."),
         limit: LIMIT(500, 100),
         page: { type: "integer", minimum: 1, description: "Page, from nextPage. Default 1." },
       },
       additionalProperties: false,
     },
     outputSchema: peopleResultSchema,
-    handler: async (args: PeopleArgs, library) => {
+    handler: async (args: PeopleArgs & { with?: string }, library) => {
       try {
+        if (args.with !== undefined) {
+          const { with: person, name, page, limit = 100 } = args;
+          return structured(await library.listCompanions({ with: person, name, page, limit }));
+        }
         return structured(
           await library.listPeople({
             name: args.name,
@@ -452,16 +488,66 @@ export const PHOTO_TOOLS: ReadonlyArray<ToolDef<PhotoLibrary>> = [
     },
   },
   {
+    name: "list_places",
+    title: "List Places",
+    description:
+      "The countries, states and cities the library has photos from, spelled as recorded: " +
+      '"which countries have we photographed", "which cities in Mexico". Without arguments it lists the countries; ' +
+      "pass country for its states and cities, or state for its cities. " +
+      "Use it instead of paging through a search to collect places, and when a place filter reports no match. " +
+      "Places that only archived photos have are not listed. " +
+      "For the photos taken in a place, use the place filter of any search.",
+    annotations: READ_ONLY,
+    inputSchema: {
+      type: "object",
+      properties: {
+        country: NAME('Only states and cities in this country, e.g. "Mexico".'),
+        state: NAME('Only cities in this state, province or region, e.g. "Texas".'),
+        name: NAME(
+          "Part of a place name. Without country or state it looks through all countries, states and cities.",
+        ),
+        limit: {
+          ...LIMIT(500, 200),
+          description:
+            "How many countries, states and cities to list, of each (1-500). Default 200.",
+        },
+      },
+      additionalProperties: false,
+    },
+    outputSchema: placesResultSchema,
+    handler: async (args: PlaceArgs, library) => {
+      try {
+        return structured(await library.listPlaces({ ...args, limit: args.limit ?? 200 }));
+      } catch (err) {
+        return toolError(err);
+      }
+    },
+  },
+  {
     name: "list_tags",
     title: "List Tags",
     description:
       'The tags in the library, as full paths (a nested tag reads "Travel/2024"). Pass name to filter. ' +
-      "Use a tag's name or path as the tags filter of any search, when that filter reports no match or several.",
+      "Use a tag's name or path as the tags filter of any search, when that filter reports no match or several. " +
+      "photoCount is how many photos carry the tag or one nested under it, archived and trashed ones left out. " +
+      "It comes with name; for every tag pass photoCounts, and for the tags no photo uses pass unusedOnly, " +
+      "instead of searching tag by tag. A tag without photoCount was not counted: never call it unused.",
     annotations: READ_ONLY,
     inputSchema: {
       type: "object",
       properties: {
         name: { type: "string", minLength: 1, description: "Part of a tag name or path." },
+        photoCounts: {
+          type: "boolean",
+          description:
+            "Count each listed tag's photos, which takes a moment. Default true with name, else false.",
+        },
+        unusedOnly: {
+          type: "boolean",
+          description:
+            "Only tags whose photoCount is 0. Default false. Archived photos may still carry one: before " +
+            "suggesting to delete it, search with that tag and includeArchived.",
+        },
         limit: LIMIT(500, 200),
       },
       additionalProperties: false,
@@ -469,7 +555,20 @@ export const PHOTO_TOOLS: ReadonlyArray<ToolDef<PhotoLibrary>> = [
     outputSchema: tagsResultSchema,
     handler: async (args: TagArgs, library) => {
       try {
-        return structured(await library.findTags({ name: args.name, limit: args.limit ?? 200 }));
+        const { name, limit = 200, unusedOnly } = args;
+        const asked = unusedOnly || args.photoCounts;
+        const counts = asked || (args.photoCounts ?? Boolean(name?.trim()));
+        return structured(
+          counts
+            ? await library.findTagsWithCounts({
+                name,
+                limit,
+                unusedOnly,
+                // Nobody asked for these counts, so they may not keep the names waiting.
+                totalMs: asked ? undefined : 1_000,
+              })
+            : await library.findTags({ name, limit }),
+        );
       } catch (err) {
         return toolError(err);
       }
@@ -497,6 +596,54 @@ export const PHOTO_TOOLS: ReadonlyArray<ToolDef<PhotoLibrary>> = [
     handler: async (args: CameraArgs, library) => {
       try {
         return structured(await library.listCameras({ make: args.make }));
+      } catch (err) {
+        return toolError(err);
+      }
+    },
+  },
+  {
+    name: "count_photos_by_date",
+    title: "Count Photos by Date",
+    description:
+      "How many photos and videos there are in each year or month, in one call: " +
+      '"how many photos did I take each year", "which month did I photograph Ada most", "favorites per month in 2024". ' +
+      "Use it for any question that compares periods, instead of one search per period. " +
+      "It returns numbers only and filters by one person, one album, one tag and favorites. " +
+      "Periods run oldest first, one that is not listed has none, and busiest is the period with the most. " +
+      "Archived photos are not counted. Use search_photo_metadata to get the photos themselves, for the first or " +
+      "latest one (sort, limit 1), or for what this tool cannot filter by: place, camera, rating, media type, " +
+      "several people or tags, single days.",
+    annotations: READ_ONLY,
+    inputSchema: {
+      type: "object",
+      properties: {
+        groupBy: {
+          type: "string",
+          enum: ["year", "month"],
+          description: "One count per year or per month.",
+        },
+        person: NAME("Only photos of this person (name or id). Names: list_people."),
+        album: FILTER_PROPS.album,
+        tag: NAME("Only photos with this tag (name, full path or id). Names: list_tags."),
+        favoritesOnly: FILTER_PROPS.favoritesOnly,
+        taken: {
+          type: "object",
+          additionalProperties: false,
+          description:
+            "Only these years or months, both ends included, by the date where the photo was taken.",
+          properties: {
+            from: MONTH('First year or month, e.g. "2020" or "2020-06".'),
+            to: MONTH('Last year or month, e.g. "2024" (through December) or "2024-06".'),
+          },
+        },
+      },
+      required: ["groupBy"],
+      additionalProperties: false,
+    },
+    outputSchema: dateCountsResultSchema,
+    handler: async (args: DateCountArgs, library) => {
+      try {
+        return structured(await library.countByDate(args));
       } catch (err) {
         return toolError(err);
       }

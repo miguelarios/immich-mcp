@@ -31,7 +31,7 @@ three are parameters of the metadata search (`path` since 0.4), because a model 
 - **One `search` tool with a `mode` parameter.** Models pick tools by description; three tools with
   "use this when…, use the sibling for…" descriptions route better than a mode enum, and each can
   have the pagination its endpoint actually supports.
-- **Exposing every endpoint** (timeline buckets, map markers, memories, stacks, faces). Each one is
+- **Exposing every endpoint** (map markers, memories, stacks, faces). Each one is
   a call the model has to learn to chain; none serves retrieval that the three searches don't.
   Add one only when a real request needs it.
 - **Write tools** (favorite, tag, add to album). Out of scope for retrieval; they need confirmation
@@ -39,6 +39,38 @@ three are parameters of the metadata search (`path` since 0.4), because a model 
 - **Depending on `@miguelarios/pim-core`** for the transport. Its `/mcp` subpath is the right code,
   but the package is PIM-namespaced (`PIM_MCP_*` env, `PimError` codes) and pulls ical/timezone
   dependencies. Vendored instead, with a pointer back to upstream.
+
+## Counting photos by date
+
+"How many photos did I take each year" or "which month did I photograph Ada most" took one search
+per period. `count_photos_by_date` answers it from `GET /timeline/buckets`, where Immich returns the
+count of every month at once.
+
+- **Only the filters the timeline has**: one person, one album, one tag, favorites. It has none for
+  place, camera, rating or media type, so the tool does not offer them. A range is whole months,
+  narrowed here, since Immich always answers with all of them.
+- **A month is the one on the clock where the photo was taken**, which is how the app groups its
+  timeline. The searches' `taken` compares instants in `TZ` instead, so a photo taken abroad around
+  midnight at the end of a month can fall in the neighbouring one there.
+- **What counts as a photo follows the searches' defaults**: timeline only (no archived, hidden or
+  locked items), each photo of a stack, and partners' photos when they are shown in the timeline.
+  Immich refuses partners together with favorites, so favorites are the caller's own. A person's
+  count also has photos others put in shared albums. Trashed photos are not counted, whereas a
+  search, whose filter does not mention `trashedAt`, still returns them.
+- **`busiest` is computed here**, because a model picking the largest of 120 numbers can get it
+  wrong. At most 240 periods are listed, newest kept, and a note says when some are left out.
+- **It needs no new permission** (`asset.read`), so connections made before it work.
+- **The endpoint is one Immich marks internal**, unlike the others used here. It is what the app's
+  own timeline loads, and its source takes these filters and counts the same way in 3.2.0 and 3.4.2;
+  still, check it when moving to a new Immich major version.
+
+Rejected:
+
+- **One `POST /search/statistics` per period, sent together by this server.** It takes every filter,
+  but it is one database count per period, needs `asset.statistics`, which keys made by signing in
+  do not have, and needs the first and last year to be known first.
+- **A `groupBy` argument on `search_photo_metadata`.** Most of its filters would have to be refused
+  with it, and it would return numbers in place of photos.
 
 ## Decisions
 
@@ -52,17 +84,39 @@ three are parameters of the metadata search (`path` since 0.4), because a model 
   `/search/suggestions`, because Immich's place filter is exact and case-sensitive ("cancun" finds
   nothing when it stored "Cancún"). Every search returns `applied` so the model can see, and tell
   the user, what it actually searched for.
+- **Two or more people or tags are sent as `{any: [a], all: [a, b]}`.** `all` alone makes Immich
+  count matches for nearly every photo in the library. The extra `any` is implied by `all`, so the
+  result is the same, but the search can start from one person's photos. `{any: [a], all: [b]}` is
+  shorter and equal too, but got slow once Postgres reused its query plans. Known cost: a metadata
+  search for two tags that share thousands of photos gets slower (0.03 to 0.13 s at 150,000 photos).
 - **Dates are calendar periods in `TZ`, both ends inclusive.** `taken.to: "2024"` means through the
   last instant of 2024 locally (`lt` the next period's start). The `takenAt` filter compares UTC
   instants, so the zone conversion happens here, DST-correct.
+- **`list_people` with `with` counts who shares photos with someone.** Immich has no such count, so
+  the server reads the person's timeline photos (1,000 a page, one page at a time, one page in
+  memory) and tallies the named people. It stops after 20 pages or 15 seconds and then says in
+  `note` that the counts are minimums. An option, not a tool: a tool costs every connection more
+  text. A page that fails fails the call; a retry is cheap and a silent gap is not. The searches'
+  own filters are not offered here until someone needs them.
 - **Default visibility is the timeline.** Without a visibility filter Immich also returns the hidden
   video halves of Live Photos, which look like a duplicate video of every match. Archived items are
-  opt-in; locked items are never searched.
+  opt-in; locked items are never searched. Nor are items in the trash, which has to be asked for
+  (`trashedAt: {eq: null}`): with a `filter` object Immich 3.4.2 returns and counts them like any
+  other photo.
 - **Compact summaries.** `localDateTime` is wall-clock time serialized with a misleading `Z`; it is
   returned as `takenAt` without a zone. Unnamed face clusters (empty names) are dropped from
   `people` everywhere.
+- **`list_people` ends where the names end.** Immich pages through unnamed faces too, but sorts
+  them last (3.2.0 to 3.4.2: favorites first, then named before unnamed within each group). The
+  first unnamed person who is not a favorite is therefore proof that no name follows, and
+  `nextPage` is null from there on. Rejected: gathering `limit` names per call from several Immich
+  pages, which saves nothing once the names come first.
 - **Images are capped at 5 MB** and default to the ~1440 px preview, which is enough to read a sign
   and costs far less context than the original.
+- **Idle HTTP connections stay open for 95 s.** Traefik, like any Go proxy, keeps an idle
+  connection for reuse for 90 s, while Node closes it after 5 to 6. A request sent at the moment
+  Node closed got a 502 from the proxy, which does not repeat a POST. The proxy now always closes
+  first. A proxy that keeps connections longer than 95 s can still hit it.
 
 ## Measured against a 3.4.2 server
 
@@ -107,6 +161,37 @@ Every search takes star rating (`minRating`, `unrated`), camera (`camera {make, 
 tags (`tags`, all must be present) and `untagged`. These are the filters of Immich's own search
 panel that 0.1 left out.
 
+## The same days in every year (after 0.4)
+
+"On this day", "every Christmas" and "our July trips" took one search per year. `taken.everyYear`
+takes a day (`12-25`), a month (`07`) or a range (`12-24..01-02`) and works in all three searches.
+
+- **One request, one `or` branch per year.** Immich has no month or day filter, but the `filter`
+  object takes `or`, which it combines with every other field by AND (same code in 3.2.0 and
+  3.4.2). The other filters, the cursor and the sort order work as before: newest first, or best
+  match first in `search_photos`.
+- **The years are 1900 to today, without asking Immich.** Finding the library's first year would
+  cost a request, and the extra branches cost about 10 to 60 ms on 150,000 photos. `taken.from`
+  and `taken.to` replace either end, and stay a condition of their own: with `to: "2020"`, the
+  January days after New Year 2021 are out. At most 200 years. Not found without a wider bound:
+  photos dated before 1900, or on days still to come.
+- **Reported under `applied.everyYear`** as `days`, `firstYear` and `lastYear`: the years in which
+  the first and last range start, so across New Year `firstYear` can be the year before `from`.
+- **February 29 alone means leap years.** In other years a range that ends on it ends on the 28th,
+  and one that starts on it starts on March 1.
+- **A range that ends in an earlier month crosses New Year.** Reversed days within one month
+  (`07-10..07-04`) are refused: that is a mistake, not a year less five days. The separator is
+  `..` because with `/` the day `07/04` would read as July to April.
+- **Days are calendar days in `TZ`**, like `from` and `to`. Immich compares instants, so a photo
+  taken abroad near midnight can fall on the neighbouring day.
+
+Rejected:
+
+- **A tool of its own, or Immich's memories.** A tool costs every connection more text than one
+  field; memories cover one day, no other filter, and need a permission sign-in keys lack.
+- **One search per year sent by this server.** As many requests as years, and no paging or ranking
+  across them.
+
 ## Decisions
 
 - **Inputs are grouped like Immich's filter panel.** `place {city, state, country}`,
@@ -130,18 +215,50 @@ panel that 0.1 left out.
      extra call.
   2. *Candidates in the error.* An unknown or ambiguous value fails with the close matches, so
      one retry usually lands.
-  3. *List tools* (`list_people`, `list_albums`, `list_tags`, `list_cameras`) for browsing, or
-     when the user asks "what tags do I have".
+  3. *List tools* (`list_people`, `list_albums`, `list_places`, `list_tags`, `list_cameras`) for
+     browsing, or when the user asks "what tags do I have".
 - **Not enums in the schema.** A schema can carry an `enum`, and the tool list is served per
   connection, so each person's people and tags could be written into it. But those lists run to
   hundreds, the tool list is sent on every connection and cached as shared, and it would be
   stale the moment a tag is added. Enums are used for the closed sets (`mediaType`, `sort`).
+- **`list_places` lists where photos were taken.** "Which countries have we photographed" otherwise
+  means paging through every photo. It asks `GET /search/suggestions`, which narrows states by
+  country and cities by country and state, needs only `asset.read`, and behaves the same from
+  3.2.0 to 3.4.2.
+  - Immich answers from the timeline, partners' photos shown in it included. Places that only
+    archived, hidden or trashed photos have are left out, and the place filter does not know them
+    either, `includeArchived` or not.
+  - `totals` says how many there are, and a note says when the list is cut.
+  - A place filter that matches nothing names every place of that kind when there are at most 50,
+    and points to `list_places` otherwise. Close matches alone mislead: "UK" is part of "Ukraine".
+    Aliases are not guessed ("USA" is not turned into "United States"): the model knows them, and
+    needs only the list to pick from.
+  - No photo counts. Immich has no request that counts places.
 - **Camera and tag names fail rather than guess.** "iphone" matches several models; the search
   refuses and names them, as with people and places. Tags match a full path first, then a last
   part if only one tag ends in it.
 - **`tag.read` is created but not required.** Sign-in creates keys with it. A key without it (a
   0.3 connection, or a pasted key) keeps working for everything else and gets a message on the
   tag filters that says to sign in again.
+- **`list_tags` counts photos, and finds the tags no photo uses** (#21), in one call instead of a
+  search per tag.
+  - *One `GET /timeline/buckets?tagId=` per tag, summed.* Immich 3.4 has no request that counts
+    several tags. This one needs only `asset.read` and `tag.read`; `POST /search/statistics` is as
+    exact but needs `asset.statistics`, and #21 rules out a new permission. It counts what the
+    searches find by default: the timeline, nested tags included, no archived, hidden or locked items.
+  - *Trashed photos are not counted*, as #21 asks. The searches do return them today, so a tag on
+    a trashed photo counts lower here than there.
+  - *Counted when asked for, or when `name` narrows the list.* A plain `list_tags` is how a model
+    looks up names and stays one cached request; counting 200 tags costs 200 more. The counts are
+    not cached: they are asked for right after retagging.
+  - *Four requests at a time*, because Immich shares ten database connections among everyone.
+  - *Unknown is never zero.* A tag that was not counted has no `photoCount`, is never listed as
+    unused, and `countNote` says how many there are. A count that takes five seconds is given up
+    together with its quarter of the work, and all counting ends after 25 seconds, or after one
+    when nobody asked for counts and only `name` was given. Names come back
+    whatever happens; `unusedOnly` fails if nothing could be counted. Accepted: a request given
+    up on runs until `IMMICH_TIMEOUT_MS`, at most four per call.
+  - *A tag deleted since the list was cached is left out*: Immich answers that it is not found.
 
 - **Still three search tools, not one with a search-type option.** Immich's search bar has one
   text box, so it needs a selector, and its placeholder changes with the selection. A tool has no
@@ -153,12 +270,58 @@ panel that 0.1 left out.
   `fileName`, `path` and `description` are all optional and combine, since Immich's context
   search takes the same filter object.
 
+- **One load per name list, however many callers need it.** The album, tag, place and camera lists
+  are cached for five minutes, and while one is loading everyone who needs it waits for that
+  request: a search with ten tags reads the tag list once, not ten times. What that saves is
+  mostly Immich's work; with a small library and a fast server the caller sees little difference.
+  A failed load is not cached.
+- **One lost request must not fail everyone sharing it.** When a shared request fails, the callers
+  that were waiting share another, and go on doing so for half a second if that is lost too. When
+  it has not answered after two seconds, they share a second one and take whichever answers first.
+  The caller that started a lost request gets its error, as it always did. So a caller starts at
+  most one request, there are never more than without sharing, and retries go one at a time. A
+  rejected key or missing permission is not asked about again. Accepted: when the shared request
+  hangs the others wait those two seconds, in an outage an error can come up to two seconds later,
+  and if the second request hangs too, everyone waiting times out.
+
 ### Rejected
 
+- **Serving an expired list while a new one loads.** It would hide the reload, but a search would
+  then miss an album or tag created since, long after the five minutes the cache promises.
 - **`rating` as an exact number.** "My best photos" means at least N; an exact match makes
   "4 or 5 stars" two calls. `unrated` covers the one exact case that matters.
 - **A single `list_filter_values` tool with a `kind` argument.** One more enum to route on, and
   the answers have different shapes (people page, cameras come as three lists).
+
+# Design: how many photos match
+
+Immich's search answers carry a `total`, but it is only the size of the page: 25 for a person with
+2,000 photos. The tools passed it on as the total count, so "how many photos of Ada are there?" got
+a wrong answer, or a hundred photos at a time paged through to count them.
+
+## Decisions
+
+- **`total` comes from `POST /search/statistics`**, which takes the same `filter`. On a 3.4.2 server
+  with 150,000 assets it equalled the fully paged result for each of the filters the tools send.
+- **Counted beside the search, not after it.** A count reads every match and a page does not, so the
+  count is often the slower of the two (25 against 10 ms unfiltered, 100 to 450 against 10 for a
+  file extension, there). When the first page has no next one, its own size is the total and the
+  count is not waited for.
+- **The search never depends on the count.** Whatever goes wrong with it, the photos go out, at most
+  a second later. After a count that slow, searches do without one for a minute, so a struggling
+  database delays one search and not each of them. `total` then holds the fewest matches the page proves, and `totalNote` says that
+  it is not the total and why. `total` stays a required number because clients cache the output
+  schema, and a sentence beside it is harder to skip than a flag.
+- **`asset.statistics` is created but not required**, like `tag.read`. It only reads counts. An
+  older connection keeps working, with the note saying that signing in again fixes it. The refusal
+  is remembered for five minutes, not for good: a key can be given the permission in Immich.
+
+### Rejected
+
+- **A count tool, or a `countOnly` argument.** `limit: 1` answers the same question, and the
+  description says so.
+- **`total: null` or leaving it out** when it is unknown: invalid under the schema clients hold.
+- **A total for `search_photos`.** Context search ranks everything; nothing "matches".
 
 # Design: sign-in for a household (0.2)
 
@@ -178,9 +341,9 @@ authorization server, and signing in means giving it a key.
 
 - **Email and password, used once; paste a key as the alternative.** The first version only
   accepted a pasted key, so the server never saw a password. In use that was too hard: leave the
-  page, find API Keys in Immich's settings, tick four permissions out of 170, paste. So the page
+  page, find API Keys in Immich's settings, tick the permissions one by one out of 170, paste. So the page
   now takes the Immich email and password, and `immichLogin.ts` signs in, creates the key with
-  exactly the four permissions, and signs out. The password exists in memory for that one call.
+  only the read permissions the tools use, and signs out. The password exists in memory for that one call.
   What the client holds is unchanged: the sealed key.
   - The key is named for the app and its registration (`Immich MCP (Claude · a1b2c3)`). A sign-in
     creates the new key first and only then removes the key of exactly that name, so a failed
@@ -269,8 +432,20 @@ authorization server, and signing in means giving it a key.
 - **One library per key.** `PhotoLibrary` caches album and place names; shared between callers it
   would resolve one person's album names for another. `LibraryPool` keys libraries by a hash of
   the API key, and a 2025-era session answers only the caller that opened it.
+- **Names are folded once per loaded list.** Folding is most of what a name lookup costs, and it
+  runs on the one thread every caller shares: with 10,000 albums, 20,000 tags and 10,000 places, a
+  search with seven names took about 140 ms of it, now about 6. The folded names and the display
+  order hang off the cached array itself (a `WeakMap`), so a reloaded list can never be answered
+  from old names and there is no second expiry. They cost about half as much memory again as the
+  lists, 2 to 3 MB for a caller with a library that size and under 0.1 MB for an ordinary one.
+  Rejected: a shortcut in `fold` for plain ASCII, which only helps the first call after a reload.
 - **Its own hostname, no path.** Discovery documents live at the origin's root; under a path on
   Immich's hostname they would need routes carved out of Immich's own URL space.
+- **A session in use is not closed to make room.** A caller keeps twenty 2025-era sessions, but only
+  ones unused for two minutes are closed to get back to that. Some clients open a session per call,
+  and closing the oldest failed calls that were running or about to start. Skipping only sessions
+  with a call running is not enough: a new one is idle until its first call. A hundred is the most
+  a caller holds; five callers with a hundred each peaked at 130 MB of the container's 256.
 - **Hand-written authorization server.** `@modelcontextprotocol/server` 2.x ships the
   resource-server half (`requireBearerAuth`, used here) but no authorization server. The routes
   are small because nothing is stored.
@@ -292,6 +467,20 @@ second factor put in front of Immich's web login later. When that day comes, eit
 form off (`IMMICH_MCP_PASSWORD_SIGN_IN=false`) or put the identity provider in front of this
 page as a step before it.
 
+# Design: event-stream headers leave at once
+
+Node keeps response headers back until the first body write. A 2025-era client's `GET /mcp` stream
+is idle until its first keep-alive, so the client saw no response at all for 15 seconds.
+`writeWebResponse` now flushes the headers of `text/event-stream` replies.
+
+- **Event streams only.** JSON replies, which is what 2026-07-28 calls get, still send headers and
+  first chunk in one write. 2025-era POST replies are event streams too: they cost one or two extra
+  small writes, with no measurable change in total time.
+- **What it does not do.** Calls are not faster. The TypeScript and Python SDK clients open this
+  stream in the background and wait up to 300 seconds for it. It matters to a client or proxy with
+  a header timeout under 15 seconds, and to anyone reading a proxy log or `curl` output.
+- **Upstream needs the same line.** `http.ts` is vendored from pim-core.
+
 # Design: how the server identifies itself
 
 `serverInfo` carries every field MCP's `Implementation` defines: `name`, `title`, `version`,
@@ -310,3 +499,32 @@ show more than a bare name.
 
 - **Serving `/icon.png` over HTTP.** It needs a route in the vendored `http.ts` (drifting from
   pim-core) and a public URL setting, and stdio clients would get no icon.
+
+# Design: when a side lookup fails
+
+`search_photo_text` reads the OCR lines of every hit, and `get_photo` the albums and the text,
+next to the answer itself. One of up to 50 such lookups hanging used to fail a finished search
+after 30 s, and one dropped connection or 500 failed it at once.
+
+## Decisions
+
+- **A passing failure is named, not hidden.** After a timeout, a dropped connection, a 5xx or a
+  429 the answer goes out with `unavailable: ["matchedText"]` (or `"albums"`, `"text"`), and
+  `matchedText` or `text` is absent. `albums` stays, empty: the schema has always required it, and
+  a client may check results against a copy it cached. A rejected key, a missing permission or
+  anything unexpected still fails the call.
+- **Stuck means slower than the others, not slow.** A lookup is given up after 3 s, but only if
+  others were answered meanwhile, it has taken three times as long as the slowest of them, and at
+  most 4 of the 8 at a time are waiting. So an Immich that takes 3.5 s for each of 50 lookups, or
+  stalls for some seconds halfway, still delivers every line, as before. When most are stuck they
+  keep the whole request timeout (30 s), and then the answer goes out without them.
+- **Given up is not aborted.** The request runs into its own timeout, as it always did.
+- **One retry, only for a dropped connection,** and only for these lookups and the search POSTs,
+  which read. Not after a timeout, which would double the wait, and not in sign-in, which creates
+  keys.
+
+### Rejected
+
+- **A time limit for all lookups together,** or a fixed one for each. Either drops lines that a
+  slow but healthy Immich would have delivered.
+- **More lookups at once.** Immich has a pool of 10 database connections; 8 is already most of it.

@@ -9,10 +9,12 @@ workflows rather than raw endpoints:
 | `search_photos` | **context** — what the photo shows (CLIP smart search) | "sunrise on the beach" |
 | `search_photo_text` | **text in the image** (OCR) | "check out receipt", "wifi password" |
 | `search_photo_metadata` | file name, folder or path, description, people, place, date, camera, album, tags, rating | "videos of Ada in Mexico, 2024", "my 5-star photos" |
+| `list_places` | the countries, states and cities you have photos from | "which countries have we photographed?" |
 | `get_photo` | one photo's details and full OCR text | |
 | `view_photo` | the image itself, returned as MCP image content | |
 | `view_photos` | up to 25 photos as thumbnails in one call, to pick the right one | |
 | `list_people` / `list_albums` / `list_tags` / `list_cameras` | the names the filters accept | |
+| `count_photos_by_date` | how many photos each year or month has, for everything or one person, album or tag | "which month did I photograph Ada most?" |
 
 It is **read-only**: no tool uploads, edits, moves or deletes anything, and every tool is annotated
 `readOnlyHint`.
@@ -25,14 +27,20 @@ It is **read-only**: no tool uploads, edits, moves or deletes anything, and ever
   candidates, so the model can correct itself. Each result reports what the names resolved to
   under `applied`.
 - **The same filters on every search**, grouped like Immich's own filter panel:
-  `people`, `place {city, state, country}`, `taken {from, to}`, `camera {make, model, lens}`,
+  `people`, `place {city, state, country}`, `taken {from, to, everyYear}`, `camera {make, model, lens}`,
   `album`, `tags` / `untagged`, `minRating` / `unrated`, `mediaType`, `favoritesOnly`,
   `includeArchived`. An argument a tool does not have is refused, never silently ignored.
+- **The same days of every year in one search**: `taken: {everyYear: "12-25"}` is every Christmas.
+  It also takes a month (`"07"`) or a range (`"12-24..01-02"`); `from` and `to` limit the years.
 - **Dates are calendar periods in your zone.** `taken: {from: "2024-06", to: "2024-06"}` is all
   of June 2024 as lived in `TZ`, DST included. Timestamps keep their offset.
+- **Who is photographed with whom**: `list_people` with `with: "Ada"` counts the photos she shares
+  with every other named person, in one call.
 - **OCR results say why they matched**: each hit carries the matching lines of text.
 - **Compact results**: about ten fields per photo instead of Immich's ~40, plus a link to open it
   in Immich. Live Photo video halves, hidden and locked items are excluded; archived on request.
+- **`list_tags` counts photos**: how many carry each tag (`photoCounts`), and which tags no photo
+  uses any more (`unusedOnly`), in one call instead of a search per tag.
 - **The model can see the photo** (`view_photo`), to check a match before describing it.
 
 ## Requirements
@@ -40,8 +48,9 @@ It is **read-only**: no tool uploads, edits, moves or deletes anything, and ever
 - Immich **v3.2 or newer** (it uses the `filter` search API introduced in 3.2; tested on 3.4.2),
   with Smart Search and OCR enabled for the context and text searches.
 - An API key (Account Settings → API Keys) with at least `asset.read`, `asset.view`,
-  `person.read` and `album.read`, plus `tag.read` for the tag filters and `list_tags`. Keys made
-  by signing in get all five.
+  `person.read` and `album.read`, plus `tag.read` for the tag filters and `list_tags`, and
+  `asset.statistics` for how many photos a search matches in all. Keys made by signing in get
+  all six; an older connection gets the missing ones by reconnecting.
 
 ## Run it
 

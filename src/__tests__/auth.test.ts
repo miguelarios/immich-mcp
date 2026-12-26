@@ -4,7 +4,7 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadAuthConfig } from "../auth/config.js";
 import { LibraryPool } from "../auth/libraries.js";
 import { apiKeyOf, createOAuthServer } from "../auth/oauth.js";
@@ -435,7 +435,7 @@ describe("signing in with an Immich email and password", () => {
 
     expect(ctx.fake.createdKeys).toHaveLength(1);
     expect(ctx.fake.createdKeys[0].name).toMatch(/^Immich MCP \(Claude · [\w-]{6}\)$/);
-    // The four the tools need, plus tag.read for the tag filters.
+    // The four the tools need, plus tag.read for the tag filters and asset.statistics for totals.
     expect(ctx.fake.createdKeys[0].permissions).toEqual(CREATED_PERMISSIONS);
     // The session opened with the password is closed again.
     expect(ctx.fake.sessions.size).toBe(0);
@@ -934,24 +934,62 @@ describe("two people connected at once", () => {
     expect(own.status).toBe(200);
   });
 
-  it("keeps one caller to twenty 2025-era sessions, closing the oldest", async () => {
-    const { signIn, postJson } = setup();
-    const ada = (await signIn(ADA_KEY)).tokens.access_token;
-    const headers = { ...MCP_HEADERS, authorization: `Bearer ${ada}` };
-    const ids: string[] = [];
-    for (let i = 0; i < 21; i++) {
-      const opened = await postJson("/mcp", INITIALIZE, headers);
-      ids.push(opened.headers.get("mcp-session-id") ?? "");
+  describe("2025-era sessions of one caller", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    async function caller() {
+      const { signIn, postJson } = setup();
+      const ada = (await signIn(ADA_KEY)).tokens.access_token;
+      const headers = { ...MCP_HEADERS, authorization: `Bearer ${ada}` };
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const open = async (count: number) => {
+        const ids: string[] = [];
+        for (let i = 0; i < count; i++) {
+          const opened = await postJson("/mcp", INITIALIZE, headers);
+          ids.push(opened.headers.get("mcp-session-id") ?? "");
+        }
+        return ids;
+      };
+      const use = async (id: string) =>
+        (
+          await postJson(
+            "/mcp",
+            { jsonrpc: "2.0", id: 2, method: "tools/list" },
+            { ...headers, "mcp-session-id": id, "mcp-protocol-version": "2025-06-18" },
+          )
+        ).status;
+      return { open, use };
     }
-    const list = { jsonrpc: "2.0", id: 2, method: "tools/list" };
-    const use = (id: string) =>
-      postJson("/mcp", list, {
-        ...headers,
-        "mcp-session-id": id,
-        "mcp-protocol-version": "2025-06-18",
-      });
-    expect((await use(ids[0])).status).toBe(404);
-    expect((await use(ids[20])).status).toBe(200);
+
+    it("stay open while in use, however many are opened at once", async () => {
+      const { open, use } = await caller();
+      const ids = await open(40);
+      expect(await Promise.all(ids.map(use))).toEqual(ids.map(() => 200));
+    });
+
+    it("are cut to twenty once unused, keeping one that was used since", async () => {
+      const { open, use } = await caller();
+      const ids = await open(30);
+      vi.setSystemTime(Date.now() + 3 * 60_000);
+      expect(await use(ids[0])).toBe(200);
+      const [fresh] = await open(1);
+      // Eleven of the thirty go: the oldest that nobody used.
+      expect(await use(ids[0])).toBe(200);
+      expect(await use(ids[1])).toBe(404);
+      expect(await use(ids[11])).toBe(404);
+      expect(await use(ids[12])).toBe(200);
+      expect(await use(fresh)).toBe(200);
+    });
+
+    it("never pass a hundred, in use or not: the oldest is closed", async () => {
+      const { open, use } = await caller();
+      const ids = await open(101);
+      expect(await use(ids[0])).toBe(404);
+      expect(await use(ids[1])).toBe(200);
+      expect(await use(ids[100])).toBe(200);
+    });
   });
 });
 

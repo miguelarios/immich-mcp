@@ -112,6 +112,88 @@ describe("ImmichClient", () => {
     });
   }, 5000);
 
+  describe("dropped connections", () => {
+    const dropped = (code: string) =>
+      Object.assign(new TypeError("fetch failed"), { cause: { code } });
+    const midBody = () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode("[{"));
+          },
+          pull(controller) {
+            controller.error(new TypeError("terminated"));
+          },
+        }),
+        { headers: { "content-type": "image/jpeg" } },
+      );
+    /** Fails the first `times` calls, then answers like Immich. */
+    const flaky = (times: number, failure: () => Response) => {
+      const fake = fakeImmich();
+      const state = { calls: 0 };
+      const fetch = (async (input: string, init?: RequestInit) =>
+        ++state.calls <= times ? failure() : fake.fetch(input, init)) as typeof globalThis.fetch;
+      return { client: make(fetch), state };
+    };
+    const reset = () => {
+      throw dropped("ECONNRESET");
+    };
+
+    it("retries searches and side lookups once, before or during the body", async () => {
+      for (const failure of [reset, midBody]) {
+        for (const call of [
+          (c: ImmichClient) => c.smartSearch({ query: "dog", size: 1 }),
+          (c: ImmichClient) => c.metadataSearch({ size: 1 }),
+          (c: ImmichClient) => c.getAssetOcr(IDS.receipt),
+          (c: ImmichClient) => c.getAlbumsForAsset(IDS.beach),
+        ]) {
+          const once = flaky(1, failure);
+          await expect(call(once.client)).resolves.toBeDefined();
+          expect(once.state.calls).toBe(2);
+          const always = flaky(9, failure);
+          await expect(call(always.client)).rejects.toMatchObject({ code: "CONNECTION_FAILED" });
+          expect(always.state.calls).toBe(2);
+        }
+      }
+    });
+
+    it("does not retry a timeout, connecting included, or an HTTP error", async () => {
+      for (const [failure, code] of [
+        [
+          () => {
+            throw dropped("UND_ERR_CONNECT_TIMEOUT");
+          },
+          "CONNECTION_FAILED",
+        ],
+        [
+          () => {
+            throw new DOMException("late", "TimeoutError");
+          },
+          "TIMEOUT",
+        ],
+        [() => new Response("", { status: 503 }), "UPSTREAM_ERROR"],
+      ] as const) {
+        const { client, state } = flaky(1, failure);
+        await expect(client.getAssetOcr(IDS.receipt)).rejects.toMatchObject({ code });
+        expect(state.calls).toBe(1);
+      }
+    });
+
+    it("does not retry the key check that sign-in makes", async () => {
+      const { client, state } = flaky(1, reset);
+      await expect(client.currentApiKey()).rejects.toMatchObject({ code: "CONNECTION_FAILED" });
+      expect(state.calls).toBe(1);
+    });
+
+    it("reports a drop halfway through an image as a connection failure", async () => {
+      const { client } = flaky(1, midBody);
+      await expect(client.thumbnail(IDS.beach, "preview")).rejects.toMatchObject({
+        code: "CONNECTION_FAILED",
+        retryable: true,
+      });
+    });
+  });
+
   it("returns image bytes with their mime type", async () => {
     const fake = fakeImmich();
     const image = await make(fake.fetch).thumbnail(IDS.beach, "thumbnail");
