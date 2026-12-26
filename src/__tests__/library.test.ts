@@ -333,6 +333,38 @@ describe("buildFilter", () => {
     expect(applied).toEqual({});
   });
 
+  it("sends one alternative per year for everyYear, beside every other filter", async () => {
+    const { fake, library } = setup();
+    const taken = { everyYear: "12-25", from: "2023", to: "2024" };
+    const result = await library.searchByMetadata({ people: ["ada"], taken, limit: 5 });
+    const [{ body }] = fake.callsTo("POST", "/api/search/metadata");
+    expect(body.filter).toMatchObject({
+      personIds: { all: [IDS.ada] },
+      takenAt: { gte: "2023-01-01T06:00:00.000Z", lt: "2025-01-01T06:00:00.000Z" },
+      or: [
+        { takenAt: { gte: "2023-12-25T06:00:00.000Z", lt: "2023-12-26T06:00:00.000Z" } },
+        { takenAt: { gte: "2024-12-25T06:00:00.000Z", lt: "2024-12-26T06:00:00.000Z" } },
+      ],
+      type: { in: ["IMAGE", "VIDEO"] },
+      visibility: { in: ["timeline"] },
+    });
+    expect(result.applied.everyYear).toEqual({ days: "12-25", firstYear: 2023, lastYear: 2024 });
+
+    await library.searchByContext({ query: "snow", taken, limit: 5 });
+    await library.searchByText({ text: "menu", taken, limit: 5, includeText: false });
+    const smart = fake.callsTo("POST", "/api/search/smart")[0].body;
+    const text = fake.callsTo("POST", "/api/search/metadata")[1].body;
+    expect(smart.filter.or).toEqual(body.filter.or);
+    expect(text.filter.or).toEqual(body.filter.or);
+  });
+
+  it("sends no alternatives without everyYear", async () => {
+    const { library } = setup();
+    const { filter, applied } = await library.buildFilter({ taken: { from: "2024" } });
+    expect(filter).not.toHaveProperty("or");
+    expect(applied).not.toHaveProperty("everyYear");
+  });
+
   it("translates every filter and reports what it resolved to", async () => {
     const { library } = setup();
     const { filter, applied } = await library.buildFilter({

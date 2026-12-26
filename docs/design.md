@@ -122,6 +122,37 @@ Every search takes star rating (`minRating`, `unrated`), camera (`camera {make, 
 tags (`tags`, all must be present) and `untagged`. These are the filters of Immich's own search
 panel that 0.1 left out.
 
+## The same days in every year (after 0.4)
+
+"On this day", "every Christmas" and "our July trips" took one search per year. `taken.everyYear`
+takes a day (`12-25`), a month (`07`) or a range (`12-24..01-02`) and works in all three searches.
+
+- **One request, one `or` branch per year.** Immich has no month or day filter, but the `filter`
+  object takes `or`, which it combines with every other field by AND (same code in 3.2.0 and
+  3.4.2). The other filters, the cursor and the sort order work as before: newest first, or best
+  match first in `search_photos`.
+- **The years are 1900 to today, without asking Immich.** Finding the library's first year would
+  cost a request, and the extra branches cost about 10 to 60 ms on 150,000 photos. `taken.from`
+  and `taken.to` replace either end, and stay a condition of their own: with `to: "2020"`, the
+  January days after New Year 2021 are out. At most 200 years. Not found without a wider bound:
+  photos dated before 1900, or on days still to come.
+- **Reported under `applied.everyYear`** as `days`, `firstYear` and `lastYear`: the years in which
+  the first and last range start, so across New Year `firstYear` can be the year before `from`.
+- **February 29 alone means leap years.** In other years a range that ends on it ends on the 28th,
+  and one that starts on it starts on March 1.
+- **A range that ends in an earlier month crosses New Year.** Reversed days within one month
+  (`07-10..07-04`) are refused: that is a mistake, not a year less five days. The separator is
+  `..` because with `/` the day `07/04` would read as July to April.
+- **Days are calendar days in `TZ`**, like `from` and `to`. Immich compares instants, so a photo
+  taken abroad near midnight can fall on the neighbouring day.
+
+Rejected:
+
+- **A tool of its own, or Immich's memories.** A tool costs every connection more text than one
+  field; memories cover one day, no other filter, and need a permission sign-in keys lack.
+- **One search per year sent by this server.** As many requests as years, and no paging or ranking
+  across them.
+
 ## Decisions
 
 - **Inputs are grouped like Immich's filter panel.** `place {city, state, country}`,

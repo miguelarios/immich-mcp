@@ -26,9 +26,11 @@ It is **read-only**: no tool uploads, edits, moves or deletes anything, and ever
   candidates, so the model can correct itself. Each result reports what the names resolved to
   under `applied`.
 - **The same filters on every search**, grouped like Immich's own filter panel:
-  `people`, `place {city, state, country}`, `taken {from, to}`, `camera {make, model, lens}`,
+  `people`, `place {city, state, country}`, `taken {from, to, everyYear}`, `camera {make, model, lens}`,
   `album`, `tags` / `untagged`, `minRating` / `unrated`, `mediaType`, `favoritesOnly`,
   `includeArchived`. An argument a tool does not have is refused, never silently ignored.
+- **The same days of every year in one search**: `taken: {everyYear: "12-25"}` is every Christmas.
+  It also takes a month (`"07"`) or a range (`"12-24..01-02"`); `from` and `to` limit the years.
 - **Dates are calendar periods in your zone.** `taken: {from: "2024-06", to: "2024-06"}` is all
   of June 2024 as lived in `TZ`, DST included. Timestamps keep their offset.
 - **OCR results say why they matched**: each hit carries the matching lines of text.
