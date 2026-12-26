@@ -238,6 +238,13 @@ authorization server, and signing in means giving it a key.
 - **One library per key.** `PhotoLibrary` caches album and place names; shared between callers it
   would resolve one person's album names for another. `LibraryPool` keys libraries by a hash of
   the API key, and a 2025-era session answers only the caller that opened it.
+- **Names are folded once per loaded list.** Folding is most of what a name lookup costs, and it
+  runs on the one thread every caller shares: with 10,000 albums, 20,000 tags and 10,000 places, a
+  search with seven names took about 140 ms of it, now about 6. The folded names and the display
+  order hang off the cached array itself (a `WeakMap`), so a reloaded list can never be answered
+  from old names and there is no second expiry. They cost about half as much memory again as the
+  lists, 2 to 3 MB for a caller with a library that size and under 0.1 MB for an ordinary one.
+  Rejected: a shortcut in `fold` for plain ASCII, which only helps the first call after a reload.
 - **Its own hostname, no path.** Discovery documents live at the origin's root; under a path on
   Immich's hostname they would need routes carved out of Immich's own URL space.
 - **Hand-written authorization server.** `@modelcontextprotocol/server` 2.x ships the
