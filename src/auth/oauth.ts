@@ -17,7 +17,8 @@ import { Sealer, sha256 } from "./seal.js";
  * bearer check in front of `/mcp`.
  *
  * Immich's API takes no OAuth tokens, only API keys, so signing in means
- * getting this server a read-only Immich API key. Either the person types
+ * getting this server an Immich API key: a read-only one, unless upkeep tools
+ * are turned on and the person asks for them. Either the person types
  * their Immich email and password into the page at `/authorize` and the
  * server makes the key with one login (`immichLogin.ts`; the password is
  * dropped after it), or they create a key themselves and paste it.
@@ -51,14 +52,17 @@ const FAILED_PASSWORD_WINDOW_MS = 15 * 60_000;
 const MAX_BODY_BYTES = 16 * 1024;
 
 const SCOPE = "photos.read";
+/** Added to the scope of a token whose key may change the library. */
+const UPKEEP_SCOPE = "photos.upkeep";
 const CLAUDE_REDIRECT_URIS = [
   "https://claude.ai/api/mcp/auth_callback",
   "https://claude.com/api/mcp/auth_callback",
 ];
 /**
  * What a key may hold on top of the required permissions: reads of the photo
- * library only. Reads of sessions, API keys or shared links are left out on
- * purpose, since a token carries the key.
+ * library only, plus what the upkeep tools need where those are on. Reads of
+ * sessions, API keys or shared links are left out on purpose, since a token
+ * carries the key.
  */
 const ACCEPTED_PERMISSIONS = new Set([
   ...REQUIRED_PERMISSIONS,
@@ -96,6 +100,7 @@ interface PendingCode {
   ru: string;
   cc: string;
   apiKey: string;
+  upkeep: string[];
   exp: number;
 }
 
@@ -105,15 +110,23 @@ interface Grant {
   ci: string;
   /** When the key was pasted; carried through every refresh. */
   iat: number;
+  /** What the key may change, when Immich was last asked. Absent on a read-only key. */
+  u?: string[];
 }
 
 interface TokenPayload extends Grant {
   exp: number;
 }
 
+type KeyCheck =
+  /** Usable, with the upkeep permissions it holds. */
+  { kind: "usable"; upkeep: string[] } | { kind: "rejected" | "unreachable"; message: string };
+
 export interface OAuthServerOptions {
   config: AuthConfig;
   immich: { baseUrl: string; publicUrl: string; timeoutMs: number };
+  /** Permissions to change the library that a key may hold too. None by default: read-only. */
+  upkeepPermissions?: readonly string[];
   fetch?: typeof globalThis.fetch;
   /** Milliseconds since the epoch; injectable for tests. */
   now?: () => number;
@@ -133,6 +146,12 @@ export function apiKeyOf(authInfo: AuthInfo | undefined): string {
   const key = authInfo?.extra?.apiKey;
   if (typeof key !== "string") throw new Error("Request reached a handler without a signed-in key");
   return key;
+}
+
+/** The permissions to change the library that the key of a verified request holds. */
+export function upkeepOf(authInfo: AuthInfo | undefined): readonly string[] {
+  const held = authInfo?.extra?.upkeep;
+  return Array.isArray(held) ? held : [];
 }
 
 const CORS = {
@@ -213,6 +232,8 @@ function sameRedirect(registered: string, requested: string): boolean {
 
 export function createOAuthServer(options: OAuthServerOptions): OAuthServer {
   const { config, immich } = options;
+  const upkeepPermissions = options.upkeepPermissions ?? [];
+  const acceptedPermissions = new Set([...ACCEPTED_PERMISSIONS, ...upkeepPermissions]);
   const now = options.now ?? Date.now;
   const seconds = () => Math.floor(now() / 1000);
   const sealer = new Sealer(config.secret);
@@ -315,10 +336,8 @@ export function createOAuthServer(options: OAuthServerOptions): OAuthServer {
 
   const looksLikeKey = (apiKey: string) => /^[\x21-\x7e]{8,200}$/.test(apiKey);
 
-  /** Asks Immich about a key. `undefined` means it is a usable read-only key. */
-  const keyProblem = async (
-    apiKey: string,
-  ): Promise<{ kind: "rejected" | "unreachable"; message: string } | undefined> => {
+  /** Asks Immich what a key may do, and whether that is what this server accepts. */
+  const checkKey = async (apiKey: string): Promise<KeyCheck> => {
     if (!looksLikeKey(apiKey)) {
       return { kind: "rejected", message: "That does not look like an Immich API key." };
     }
@@ -335,12 +354,12 @@ export function createOAuthServer(options: OAuthServerOptions): OAuthServer {
       }
       return { kind: "unreachable", message: "Could not reach Immich. Try again in a moment." };
     }
-    const excess = permissions.filter((p) => !ACCEPTED_PERMISSIONS.has(p));
+    const excess = permissions.filter((p) => !acceptedPermissions.has(p));
     if (excess.length > 0) {
       const shown = excess.slice(0, 5).join(", ") + (excess.length > 5 ? ", …" : "");
       return {
         kind: "rejected",
-        message: `That key allows more than this needs (${shown}). Create one with only: ${REQUIRED_PERMISSIONS.join(", ")}.`,
+        message: `That key allows more than this needs (${shown}). Create one with only: ${REQUIRED_PERMISSIONS.join(", ")}${upkeepPermissions.length > 0 ? ` (and ${upkeepPermissions.join(", ")} to let the app change your library)` : ""}.`,
       };
     }
     const missing = REQUIRED_PERMISSIONS.filter((p) => !permissions.includes(p));
@@ -350,12 +369,15 @@ export function createOAuthServer(options: OAuthServerOptions): OAuthServer {
         message: `That key is missing: ${missing.join(", ")}. Edit it in Immich or create a new one.`,
       };
     }
-    return undefined;
+    return { kind: "usable", upkeep: upkeepPermissions.filter((p) => permissions.includes(p)) };
   };
 
-  const issueTokens = ({ k, ci, iat }: Grant): Response => {
+  const scopesOf = (upkeep: readonly string[]) =>
+    upkeep.length > 0 ? [SCOPE, UPKEEP_SCOPE] : [SCOPE];
+
+  const issueTokens = ({ k, ci, iat, u = [] }: Grant): Response => {
     const at = seconds();
-    const grant: Grant = { k, ci, iat };
+    const grant: Grant = { k, ci, iat, ...(u.length > 0 ? { u } : {}) };
     return json({
       access_token: sealer.seal("access", { ...grant, exp: at + ACCESS_TTL_S }),
       token_type: "Bearer",
@@ -364,7 +386,7 @@ export function createOAuthServer(options: OAuthServerOptions): OAuthServer {
         ...grant,
         exp: Math.min(at + REFRESH_TTL_S, iat + SIGN_IN_MAX_AGE_S),
       }),
-      scope: SCOPE,
+      scope: scopesOf(u).join(" "),
     });
   };
 
@@ -469,6 +491,7 @@ export function createOAuthServer(options: OAuthServerOptions): OAuthServer {
       redirectUri,
       immichUrl: immich.publicUrl,
       passwordSignIn: config.passwordSignIn,
+      upkeep: { permissions: upkeepPermissions, chosen: false },
       request: sealer.seal("sign-in", signIn),
     });
   };
@@ -493,6 +516,8 @@ export function createOAuthServer(options: OAuthServerOptions): OAuthServer {
       return errorPage("This sign-in page expired. Go back to the app and connect again.");
     }
     const email = (form.get("email") ?? "").trim();
+    // The box is only on the page where upkeep is on; a form that claims it elsewhere gets nothing.
+    const wantsUpkeep = upkeepPermissions.length > 0 && form.get("upkeep") === "on";
     const again = (error: string, status: number) =>
       signInPage({
         clientName: signIn.n,
@@ -500,12 +525,14 @@ export function createOAuthServer(options: OAuthServerOptions): OAuthServer {
         immichUrl: immich.publicUrl,
         request: sealed,
         passwordSignIn: config.passwordSignIn,
+        upkeep: { permissions: upkeepPermissions, chosen: wantsUpkeep },
         email,
         error,
         status,
       });
 
     let apiKey = (form.get("api_key") ?? "").trim();
+    let check: KeyCheck;
     const method = form.get("method") ?? (apiKey ? "key" : "password");
     if (method === "password") {
       if (!config.passwordSignIn) return again("Signing in with a password is turned off.", 400);
@@ -532,7 +559,9 @@ export function createOAuthServer(options: OAuthServerOptions): OAuthServer {
         { email, password },
         {
           name: keyNameFor(signIn.n, signIn.ci),
-          permissions: CREATED_PERMISSIONS,
+          permissions: wantsUpkeep
+            ? [...CREATED_PERMISSIONS, ...upkeepPermissions]
+            : CREATED_PERMISSIONS,
           // Older than any sign-in can last, so nothing can still be using it.
           expired: {
             prefix: keyPrefixFor(signIn.n),
@@ -549,17 +578,18 @@ export function createOAuthServer(options: OAuthServerOptions): OAuthServer {
       }
       if (!result.ok) return again(result.message, result.kind === "unreachable" ? 502 : 400);
       // The same check a pasted key gets, so both ways in agree on what a usable key is.
-      const problem = await keyProblem(result.apiKey);
-      if (problem) return again(problem.message, problem.kind === "unreachable" ? 502 : 400);
       apiKey = result.apiKey;
+      check = await checkKey(apiKey);
     } else {
       // Decided without calling Immich, so it costs nothing from the budget below.
       if (!looksLikeKey(apiKey)) return again("That does not look like an Immich API key.", 400);
       if (!keyCheckAllowed(clientAddress(request))) {
         return again("Too many attempts right now. Wait a minute.", 429);
       }
-      const problem = await keyProblem(apiKey);
-      if (problem) return again(problem.message, problem.kind === "unreachable" ? 502 : 400);
+      check = await checkKey(apiKey);
+    }
+    if (check.kind !== "usable") {
+      return again(check.message, check.kind === "unreachable" ? 502 : 400);
     }
 
     dropExpiredCodes();
@@ -570,10 +600,12 @@ export function createOAuthServer(options: OAuthServerOptions): OAuthServer {
       ru: signIn.ru,
       cc: signIn.cc,
       apiKey,
+      upkeep: check.upkeep,
       exp: seconds() + CODE_TTL_S,
     });
+    const mayChange = check.upkeep.length > 0 ? `, may use ${check.upkeep.join(", ")}` : "";
     log(
-      `[immich-mcp] Signed in app ${quoted(signIn.n)} (registration ${signIn.ci.slice(0, 6)}) with ${method === "password" ? "a password" : "a pasted key"}, returning to ${hostOf(signIn.ru)}`,
+      `[immich-mcp] Signed in app ${quoted(signIn.n)} (registration ${signIn.ci.slice(0, 6)}) with ${method === "password" ? "a password" : "a pasted key"}, returning to ${hostOf(signIn.ru)}${mayChange}`,
     );
     return redirectBack(signIn.ru, { code, state: signIn.st });
   };
@@ -610,7 +642,7 @@ export function createOAuthServer(options: OAuthServerOptions): OAuthServer {
         ) {
           return oauthError(400, "invalid_grant", "The authorization code is not valid.");
         }
-        return issueTokens({ k: pending.apiKey, ci, iat: seconds() });
+        return issueTokens({ k: pending.apiKey, ci, iat: seconds(), u: pending.upkeep });
       }
       case "refresh_token": {
         const refresh = sealer.open<TokenPayload>("refresh", form.get("refresh_token") ?? "");
@@ -619,11 +651,13 @@ export function createOAuthServer(options: OAuthServerOptions): OAuthServer {
         }
         // The hourly refresh is where a key deleted or widened in Immich stops working.
         // An unreachable Immich is not a verdict on the key, so the session carries on.
-        const problem = await keyProblem(refresh.k);
-        if (problem?.kind === "rejected") {
+        // It is also where a permission given to the key shows, or one taken from it goes.
+        const check = await checkKey(refresh.k);
+        if (check.kind === "rejected") {
           return oauthError(400, "invalid_grant", "The Immich API key is no longer accepted.");
         }
-        return issueTokens({ k: refresh.k, ci, iat: refresh.iat });
+        const u = check.kind === "usable" ? check.upkeep : refresh.u;
+        return issueTokens({ k: refresh.k, ci, iat: refresh.iat, u });
       }
       default:
         return oauthError(
@@ -681,14 +715,16 @@ export function createOAuthServer(options: OAuthServerOptions): OAuthServer {
         if (payload.exp <= seconds()) {
           throw new OAuthError(OAuthErrorCode.InvalidToken, "Token has expired");
         }
+        // A token outlives a restart that turned upkeep off, or a tool that needed more.
+        const upkeep = upkeepPermissions.filter((p) => payload.u?.includes(p));
         return {
           token: bearer,
           clientId: payload.ci,
-          scopes: [SCOPE],
+          scopes: scopesOf(upkeep),
           expiresAt: payload.exp,
           resource: new URL(resource),
           // `sub` identifies the caller without being the key itself.
-          extra: { apiKey: payload.k, sub: sha256(payload.k) },
+          extra: { apiKey: payload.k, sub: sha256(payload.k), upkeep },
         };
       },
     },

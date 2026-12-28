@@ -42,6 +42,7 @@ const STYLE = `
   button { margin-top: 1rem; padding: .6rem 1.2rem; font: inherit; font-weight: 600; cursor: pointer; }
   .warn { border-left: 4px solid #b26a00; padding: .5rem .75rem; margin: 1rem 0; }
   .error { border-left: 4px solid #c62828; padding: .5rem .75rem; margin: 1rem 0; }
+  .choice { font-weight: 400; } .choice input { width: auto; margin: 0 .5rem 0 0; }
   details { margin-top: 1.5rem; } summary { cursor: pointer; font-weight: 600; }
   .note { opacity: .75; font-size: .9rem; margin-top: 1.5rem; }
 `;
@@ -72,6 +73,8 @@ export interface SignInPage {
   request: string;
   /** Offer the email-and-password form; otherwise only an API key can be pasted. */
   passwordSignIn: boolean;
+  /** The permissions to change the library a person may give, none where that is off. */
+  upkeep: { permissions: readonly string[]; chosen: boolean };
   /** The email to put back in the form after a failed attempt. Never the password. */
   email?: string;
   error?: string;
@@ -82,7 +85,10 @@ export function signInPage(view: SignInPage): Response {
   const target = new URL(view.redirectUri);
   const returnsTo =
     target.protocol === "http:" ? "an app on this computer" : escapeHtml(target.host);
-  const permissions = REQUIRED_PERMISSIONS.map((p) => `<code>${p}</code>`).join(", ");
+  const code = (names: readonly string[]) => names.map((p) => `<code>${p}</code>`).join(", ");
+  const permissions = code(REQUIRED_PERMISSIONS);
+  const offersUpkeep = view.upkeep.permissions.length > 0;
+  const upkeep = code(view.upkeep.permissions);
   const keysUrl = escapeHtml(`${view.immichUrl}/user-settings?isOpen=api-keys`);
   const error = view.error ? `<p class="error" role="alert">${escapeHtml(view.error)}</p>` : "";
   const request = `<input type="hidden" name="request" value="${escapeHtml(view.request)}">`;
@@ -91,7 +97,9 @@ export function signInPage(view: SignInPage): Response {
 <li>Open <a href="${keysUrl}" target="_blank" rel="noopener noreferrer">Immich &rarr; Account Settings &rarr; API Keys</a>
 and sign in as usual.</li>
 <li>Create a key with only these permissions: ${permissions}, plus <code>tag.read</code>
-to search by tag and <code>asset.statistics</code> to count how many photos match.</li>
+to search by tag and <code>asset.statistics</code> to count how many photos match.${
+    offersUpkeep ? `\nAdd ${upkeep} only if this app may also move photos to the trash.` : ""
+  }</li>
 <li>Paste the key below.</li>
 </ol>
 <form method="post" action="/authorize">
@@ -102,6 +110,15 @@ ${request}
 <button type="submit">Connect with this key</button>
 </form>`;
 
+  // Off unless ticked. It says what the permission allows, which is more than this server does.
+  const upkeepChoice = `<label class="choice"><input type="checkbox" name="upkeep" value="on"${
+    view.upkeep.chosen ? " checked" : ""
+  }>Also let this app move photos to the trash</label>
+<p class="note">Leave this off unless you want it: an app can be misled by text it reads in a photo.
+What is in the trash can be restored until Immich deletes it. Immich has no permission for the trash
+alone, so the key (${upkeep}) could also delete for good; this server never does.</p>
+`;
+
   const passwordForm = `<form method="post" action="/authorize">
 ${request}
 <input type="hidden" name="method" value="password">
@@ -110,9 +127,13 @@ ${request}
  spellcheck="false" value="${escapeHtml(view.email ?? "")}">
 <label for="password">Immich password</label>
 <input id="password" name="password" type="password" required autocomplete="current-password">
-<button type="submit">Sign in and connect</button>
+${offersUpkeep ? upkeepChoice : ""}<button type="submit">Sign in and connect</button>
 </form>
-<p class="note">Your password is sent to Immich once, to create a read-only key for this app. It is
+<p class="note">Your password is sent to Immich once, to create a ${
+    offersUpkeep
+      ? "key for this app, read-only unless you tick the box"
+      : "read-only key for this app"
+  }. It is
 not stored. To disconnect later, delete that key in Immich (Account Settings, API Keys).</p>
 <p class="note">Connected from ${escapeHtml(view.clientName)} before? If it reuses that connection,
 signing in again replaces it, and another device using it will ask you to sign in again. To cut
@@ -134,7 +155,9 @@ ${
   view.passwordSignIn
     ? passwordForm
     : `${keyForm}
-<p class="note">The key can only read. To disconnect later, delete it in Immich.</p>`
+<p class="note">${
+        offersUpkeep ? `Without ${upkeep} the key can only read.` : "The key can only read."
+      } To disconnect later, delete it in Immich.</p>`
 }`,
     view.status ?? 200,
   );

@@ -2,9 +2,10 @@
 
 ## Project Overview
 
-immich-mcp — a read-only MCP server for retrieving photos from Immich (v3.2+): search by context
-(CLIP), by text in the image (OCR) and by metadata, then view the photo. Single package, shipped
-as a container image (`ghcr.io/miguelarios/immich-mcp`); there is no npm release.
+immich-mcp — an MCP server for retrieving photos from Immich (v3.2+): search by context
+(CLIP), by text in the image (OCR) and by metadata, then view the photo. Read-only, unless the
+operator opts in to the upkeep tools. Single package, shipped as a container image
+(`ghcr.io/miguelarios/immich-mcp`); there is no npm release.
 
 ## Development Commands
 
@@ -25,26 +26,35 @@ Run all four before pushing.
   filters on, turns dates into instants (`dates.ts`), runs the searches and shapes results into
   `PhotoSummary`. It caches the album and place lists for five minutes, so an instance must never
   serve two different API keys.
-- `src/tools/` — the `ToolDef[]` (`index.ts`) and valibot output schemas (`schemas.ts`).
-- `src/mcp/` — the MCP facade (`tools.ts`: `ToolDef`, `registerTools`, `structured`, `fail`) and the
+- `src/library/trash.ts` — looks up the photos an upkeep tool was given, then trashes or restores
+  those it can and reports the rest.
+- `src/tools/` — the `ToolDef[]` (`index.ts`), the opt-in tools that change the library
+  (`upkeep.ts`, each with the permission it needs) and valibot output schemas (`schemas.ts`).
+- `src/mcp/` — the MCP facade (`tools.ts`: `ToolDef`, `registerTools`, `structured`, `fail`,
+  `confirmDestructive`) and the
   Streamable HTTP transport (`http.ts`), vendored from `@miguelarios/pim-core`
   (github.com/miguelarios/pim-agents) with the env vars renamed to `IMMICH_MCP_*`. Keep it in step
   with upstream rather than letting the two drift; the `auth` option is the one addition here.
 - `src/auth/` — opt-in sign-in (`IMMICH_MCP_AUTH=oauth`): `oauth.ts` is the OAuth 2.1 authorization
   server (discovery, registration, the sign-in page, tokens) and the bearer check for `/mcp`;
-  `immichLogin.ts` turns an email and password into a read-only key and signs out again;
+  `immichLogin.ts` turns an email and password into a key and signs out again;
   `seal.ts` encrypts client ids and tokens, so nothing is stored; `libraries.ts` keeps one
   `PhotoLibrary` per API key. The SDK only ships the resource-server half, hence the hand-written
   authorization server.
-- `src/main.ts` — `createServer(library)` is a factory the HTTP transport calls per request
+- `src/main.ts` — `createServer(library, upkeep)` is a factory the HTTP transport calls per request
   (2026-07-28) or per session (2025-era): it must not open connections or install process handlers.
   `startServer` builds one shared library, or with sign-in on, a pool the factory picks from by
-  the caller's key.
+  the caller's key. `upkeep` is what that key may change, from its token or, for the server's own
+  key, from `heldPermissions.ts`.
 
 ## Rules
 
-- **Read-only.** No tool may change the library. A write tool would need its own design, the
-  `confirmDestructive` gate from pim-core, and `destructiveHint` annotations.
+- **Read-only by default.** Only the tools in `src/tools/upkeep.ts` may change the library, and they
+  are listed only with `IMMICH_MCP_UPKEEP=true` and a key that holds their permission. Without
+  either, the tool list is byte for byte the read-only one (tested). A tool that removes something
+  goes through `confirmDestructive`, once per call, and carries `destructiveHint`.
+- **Never delete for good.** No `force: true`, no emptying the trash: `asset.delete` allows both, so
+  only the code stands in the way.
 - **Use Immich's v3.2 `filter` object**, never the deprecated flat search fields
   (`personIds`, `takenAfter`, `page`, `order`…). The two cannot be mixed in one request, and smart
   search has no pagination once `filter` is used.
@@ -55,9 +65,10 @@ Run all four before pushing.
   misspelled or outdated argument is refused instead of silently dropping a filter.
 - Inputs are hand-written JSON Schema (validated by the SDK before the handler runs); outputs are
   valibot schemas the SDK enforces. Every parameter and output field is camelCase (tested).
-- **Sign-in stores nothing.** A password is used for one Immich login to create a read-only key
+- **Sign-in stores nothing.** A password is used for one Immich login to create an API key
   (`immichLogin.ts`), then dropped: never stored, logged, echoed back or put in a token. Keys,
-  created or pasted, must be read-only and travel only inside sealed tokens. Redirect URIs stay
+  created or pasted, may only read (and use the upkeep tools, where those are on) and travel only
+  inside sealed tokens. Redirect URIs stay
   on an allowlist.
 - Tool descriptions are written for a model choosing between tools: say when to use it and when to
   use a sibling instead.

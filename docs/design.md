@@ -35,7 +35,7 @@ three are parameters of the metadata search (`path` since 0.4), because a model 
   a call the model has to learn to chain; none serves retrieval that the three searches don't.
   Add one only when a real request needs it.
 - **Write tools** (favorite, tag, add to album). Out of scope for retrieval; they need confirmation
-  design first.
+  design first. That design came with the first of them: see "upkeep tools" at the end.
 - **Depending on `@miguelarios/pim-core`** for the transport. Its `/mcp` subpath is the right code,
   but the package is PIM-namespaced (`PIM_MCP_*` env, `PimError` codes) and pulls ical/timezone
   dependencies. Vendored instead, with a pointer back to upstream.
@@ -402,7 +402,8 @@ authorization server, and signing in means giving it a key.
 - **Read-only keys only.** A key is accepted when Immich reports the four permissions the tools
   need and nothing outside a short list of photo-library reads (statistics, faces, map, memories,
   stacks, tags, timeline). A full-access key is refused, and so is one that can read sessions,
-  API keys or shared links, so the worst a leaked token can do is read photos.
+  API keys or shared links, so the worst a leaked token can do is read photos. Where the operator
+  turned upkeep on, the permissions of those tools are accepted too, and nothing else.
 - **Stateless: sealed tokens, no database.** A client id is its registration, and a token is the
   API key plus an expiry, each sealed with AES-256-GCM under a key derived per purpose from
   `IMMICH_MCP_SECRET`. No volume, nothing to back up, and open registration cannot fill a table.
@@ -527,3 +528,57 @@ after 30 s, and one dropped connection or 500 failed it at once.
 - **A time limit for all lookups together,** or a fixed one for each. Either drops lines that a
   slow but healthy Immich would have delivered.
 - **More lookups at once.** Immich has a pool of 10 database connections; 8 is already most of it.
+
+# Design: upkeep tools, starting with the trash
+
+Going through a month of photos with an agent ends in a list of what to delete, which the user then
+had to find and select again in Immich. Upkeep tools change the library. They are opt-in;
+`trash_photos` and `restore_photos` are the first two.
+
+## Decisions
+
+- **Two switches, both off.** The operator turns upkeep on (`IMMICH_MCP_UPKEEP=true`), and the
+  caller's key must hold the permission. The key alone could have decided, but a server running on
+  a full-access `IMMICH_API_KEY` would then have gained a delete tool just by being upgraded. With
+  the first switch off nothing changes: the same tools, the same keys refused, the same page.
+- **The tools follow the key.** With sign-in, its permissions are read when signing in and at every
+  hourly refresh, and travel inside the sealed token, so no request costs an extra call to Immich.
+  With the server's own key they are read when an app connects, and stand for five minutes. When
+  Immich does not answer, the last answer stands, and before the first one the server is read-only.
+  An app that keeps one connection open (stdio, or a 2025-era session) keeps the list it got at the
+  start, and Immich refuses what the key may no longer do. Only where
+  upkeep is on, `tools/list` is cached per caller and for five minutes instead of an hour.
+- **Only to the trash.** `asset.delete` is the one permission for trashing, for deleting for good and
+  for emptying the trash. The client has no call for the last two, and the tests check that none is
+  ever sent. With the trash off, or kept for 0 days, Immich deletes what is in it the next night, so
+  `trash_photos` asks for those settings first and refuses.
+- **One question for the whole batch.** A tidy-up is hundreds of photos, and a question for each
+  would be clicked through unread. This server words it from what Immich says about the photos, not
+  from what the model claims: how many photos and videos, from when to when, how many favorites, and
+  how long they can be restored. No file name or other text from the library is in it, since that
+  could be written to mislead. Restoring asks nothing, since it only undoes.
+- **A yes is for that question only.** The photos are looked up again when the answer arrives. If the
+  question or the photos would now be different (some were taken back out of the trash, an admin
+  shortened how long it is kept), the user is asked again.
+- **A lost answer is not a no.** When Immich does not answer the change itself, the error says it may
+  have gone through. Calling again is safe, and says where the photos are.
+- **One wrong id does not spoil the batch.** Immich refuses a whole request over one id that is
+  unknown or someone else's. So the ids are looked up first, and those that cannot move come back
+  under `skipped` with the reason. A photo already in the trash is left alone: trashing it again
+  would restart its days.
+- **Partners' photos.** The searches find them, but only their owner can trash them, and a key does
+  not say whose it is without one more permission. So there is one request per owner, and Immich
+  refuses the ones that are not the caller's. The question says so when a batch has several owners.
+  When all of it is one partner's it cannot tell, and only the result says that nothing moved.
+- **What it cannot see: stacks.** Trashing the top photo of a stack takes the whole stack off the
+  timeline until that photo is restored or deleted for good, and Immich's search does not say that a
+  photo is in one.
+
+### Rejected
+
+- **Deleting for good, or emptying the trash.** Nothing brings those back, and both are two clicks
+  in Immich.
+- **Filters instead of ids** ("everything from May"). The agent could then trash photos that nobody
+  looked at.
+- **Trusting the client's own approval prompt.** Many offer "always allow", and it shows a list of
+  ids, not what they are.

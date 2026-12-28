@@ -16,8 +16,22 @@ workflows rather than raw endpoints:
 | `list_people` / `list_albums` / `list_tags` / `list_cameras` | the names the filters accept | |
 | `count_photos_by_date` | how many photos each year or month has, for everything or one person, album or tag | "which month did I photograph Ada most?" |
 
-It is **read-only**: no tool uploads, edits, moves or deletes anything, and every tool is annotated
-`readOnlyHint`.
+It is **read-only** unless you say otherwise: none of these tools uploads, edits, moves or deletes
+anything, and each is annotated `readOnlyHint`.
+
+### Upkeep tools (opt-in)
+
+With `IMMICH_MCP_UPKEEP=true`, a key that also holds `asset.delete` gets two more tools. Any other
+key sees the list above and nothing else. With sign-in, each person ticks a box on the sign-in page,
+or adds `asset.delete` to their key in Immich and sees the tools within the hour.
+
+| Tool | What it changes |
+| --- | --- |
+| `trash_photos` | moves up to 500 photos and videos to Immich's trash, after asking the user once for the whole batch |
+| `restore_photos` | brings them back |
+
+Nothing is ever deleted for good: Immich empties its own trash, after 30 days by default. Read
+[what these tools risk](#upkeep-tools) before turning them on.
 
 ## Why it is more than an API wrapper
 
@@ -51,6 +65,7 @@ It is **read-only**: no tool uploads, edits, moves or deletes anything, and ever
   `person.read` and `album.read`, plus `tag.read` for the tag filters and `list_tags`, and
   `asset.statistics` for how many photos a search matches in all. Keys made by signing in get
   all six; an older connection gets the missing ones by reconnecting.
+- For the upkeep tools, `asset.delete` as well, and Immich's trash turned on (it is by default).
 
 ## Run it
 
@@ -140,6 +155,8 @@ Other clients: `{"type": "http", "url": "http://127.0.0.1:3000/mcp"}`.
 | `IMMICH_MCP_SECRET` | required with `oauth` | 32+ characters; seals client ids and tokens. Changing it signs everyone out |
 | `IMMICH_MCP_OAUTH_REDIRECT_URIS` | none | Extra redirect URIs to admit, comma-separated |
 | `IMMICH_MCP_PASSWORD_SIGN_IN` | `true` | `false` removes the email-and-password form, leaving paste-a-key |
+| `IMMICH_MCP_UPKEEP` | `false` | `true` offers the [upkeep tools](#upkeep-tools-opt-in) to keys that hold `asset.delete` |
+| `IMMICH_MCP_CONFIRM` | on | `off` lets the upkeep tools change photos without asking the user first |
 
 ## Security
 
@@ -153,8 +170,9 @@ blocks DNS-rebinding attacks from web pages.
 answers only a valid token:
 
 - **A password is used once and never kept.** The sign-in page takes an Immich email and
-  password, signs in to Immich, creates a read-only API key named `Immich MCP (<app> · <id>)`,
-  signs out and drops the password. It is not stored, logged or put in a token. Signing in again
+  password, signs in to Immich, creates an API key named `Immich MCP (<app> · <id>)`, signs out
+  and drops the password. The key is read-only, unless the server offers upkeep and the person
+  ticks the box for it. It is not stored, logged or put in a token. Signing in again
   through the same app registration replaces that key, so the earlier connection (a second device
   sharing that registration, say) is asked to sign in again at its next hourly refresh; the page
   says so. Another app's key, or the same app registered separately on another computer, is never
@@ -163,8 +181,8 @@ answers only a valid token:
   Immich). Anyone who knows an email can trigger that wait; pasting a key still works meanwhile.
 - **Or no password at all.** The page also accepts a pasted API key, and
   `IMMICH_MCP_PASSWORD_SIGN_IN=false` leaves that as the only way in. A pasted key that can do
-  more than read is refused, as is one missing `asset.read`, `asset.view`, `person.read` or
-  `album.read`.
+  more than read is refused (`asset.delete` is accepted where upkeep is on), as is one missing
+  `asset.read`, `asset.view`, `person.read` or `album.read`.
 - **Only known clients can connect.** Redirect URIs are limited to Claude's callbacks, loopback
   (desktop and CLI clients) and `IMMICH_MCP_OAUTH_REDIRECT_URIS`. Otherwise anyone could register
   a client and send a family member a link to the real sign-in page. Another hosted client is
@@ -174,7 +192,7 @@ answers only a valid token:
 - **Nothing is stored.** A token is the person's API key sealed with `IMMICH_MCP_SECRET`
   (AES-256-GCM), valid for one hour and refreshed for up to 90 days at a time; after a year the
   key is pasted again. Keep the secret out of the repository and make it random
-  (`openssl rand -base64 48`); whoever holds it and a token holds that read-only key.
+  (`openssl rand -base64 48`); whoever holds it and a token holds that key.
 - **To disconnect someone, delete their key in Immich.** There is no revocation here: the key
   stops working in Immich at once, and the client is asked to sign in again at the next refresh.
 - **Run it behind a reverse proxy that sets `X-Forwarded-For`** and rate-limits `/authorize`,
@@ -182,6 +200,26 @@ answers only a valid token:
   (60 a minute); without a proxy only the total applies.
 - Each person's calls run with their own key, so Immich enforces what they can see, and album and
   place names are cached per key.
+
+### Upkeep tools
+
+`IMMICH_MCP_UPKEEP=true` lets a connected agent change your library, which is why it is off by
+default. An agent can be misled by what it reads: text in a photo or a file name can ask it to
+delete things. What stands against that:
+
+- **The user is asked first.** The question is written by this server from what Immich says about
+  the photos (how many, from when, how many favorites), not by the agent, and quotes no file name or
+  other text from the library. A yes counts only for that question: if the photos changed meanwhile,
+  it is asked again. An app that cannot show it gets an error, and nothing changes.
+  `IMMICH_MCP_CONFIRM=off` skips the question.
+- **Photos only go to the trash,** and can be restored until Immich empties it. If the trash is off,
+  or keeps photos for 0 days, `trash_photos` refuses.
+- **The key itself could do more.** Immich has no permission for the trash alone: `asset.delete`
+  also allows deleting for good. This server never makes that call, but anyone who gets the key can.
+  Without sign-in, whoever reaches the port can use these tools with your key.
+
+To take it back, remove `asset.delete` from the key in Immich. Immich refuses at once, and the tools
+leave the list within the hour, or when the app reconnects if it keeps one connection open.
 
 ## Protocol
 

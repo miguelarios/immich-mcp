@@ -89,3 +89,17 @@ export function loadConfig(
     timeoutMs,
   };
 }
+
+/**
+ * `IMMICH_MCP_UPKEEP` — `true` offers the tools that change the library to keys allowed to use
+ * them; `false` (default) keeps the server read-only, whatever a key may do.
+ */
+export function loadUpkeep(env: Env = process.env): boolean {
+  const raw = (env.IMMICH_MCP_UPKEEP || "false").trim().toLowerCase();
+  if (raw !== "true" && raw !== "false") {
+    throw new ConfigurationError(
+      `IMMICH_MCP_UPKEEP must be "true" or "false", got "${env.IMMICH_MCP_UPKEEP}"`,
+    );
+  }
+  return raw === "true";
+}

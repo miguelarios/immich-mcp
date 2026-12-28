@@ -186,6 +186,13 @@ export interface FakeImmich {
   clock: { now: string };
   /** Session tokens that are signed in right now. */
   sessions: Set<string>;
+  /**
+   * The photos an id lookup, the trash and a restore work on: `ASSETS` unless a test adds its
+   * own. Their owner is "u1", as is every key here, unless `ownerId` says otherwise.
+   */
+  photos: Map<string, Asset>;
+  /** Immich's trash settings. */
+  trash: { enabled: boolean; days: number };
   /** Overrides the response for one endpoint; it gets the request's init, signal included. */
   respond(
     method: string,
@@ -229,6 +236,26 @@ export function fakeImmich(): FakeImmich {
   let serial = 0;
   const clock = { now: "2026-11-21T12:00:00.000Z" };
   const overrides = new Map<string, (init?: RequestInit) => Response | Promise<Response>>();
+  const photos = new Map(Object.entries(ASSETS).map(([id, photo]) => [id, { ...photo }]));
+  const trash = { enabled: true, days: 30 };
+
+  /** Immich checks every id first, and refuses the whole request over one it does not like. */
+  const changePhotos = (
+    body: any,
+    headers: Headers,
+    change: (photo: Asset) => void,
+  ): Response | undefined => {
+    const permissions = apiKeys.get(headers.get("x-api-key") ?? "") ?? [];
+    if (!permissions.includes("asset.delete") && !permissions.includes("all")) {
+      return json({ message: "Missing required permission: asset.delete" }, 403);
+    }
+    const chosen = (body.ids as string[]).map((id) => photos.get(id));
+    if (chosen.some((photo) => !photo || (photo.ownerId ?? "u1") !== "u1")) {
+      return json({ message: "Not found or no asset.delete access" }, 400);
+    }
+    for (const photo of chosen as Asset[]) change(photo);
+    return undefined;
+  };
 
   const route = (
     method: string,
@@ -293,6 +320,30 @@ export function fakeImmich(): FakeImmich {
     }
     if (method === "POST" && path === "/api/search/smart") {
       return json(page([ASSETS[IDS.beach], ASSETS[IDS.video]]));
+    }
+    if (method === "GET" && path === "/api/server/features") return json({ trash: trash.enabled });
+    if (method === "GET" && path === "/api/server/config") return json({ trashDays: trash.days });
+    if (method === "DELETE" && path === "/api/assets") {
+      const refused = changePhotos(body, headers, (photo) => {
+        photo.isTrashed = true;
+      });
+      return refused ?? new Response(null, { status: 204 });
+    }
+    if (method === "POST" && path === "/api/trash/restore/assets") {
+      const refused = changePhotos(body, headers, (photo) => {
+        photo.isTrashed = false;
+      });
+      // As Immich does, it counts what it was sent, not what was in the trash.
+      return refused ?? json({ count: body.ids.length });
+    }
+    if (method === "POST" && path === "/api/search/metadata" && body?.filter?.or?.[0]?.id) {
+      const ids: string[] = body.filter.or.map((branch: any) => branch.id.eq);
+      const uuid4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+      if (!ids.every((id) => uuid4.test(id))) return json({ message: ["Invalid UUID"] }, 400);
+      const found = [...photos.values()].filter(
+        (photo) => ids.includes(photo.id) && body.filter.visibility.in.includes(photo.visibility),
+      );
+      return json(page(found.slice(0, body.size)));
     }
     if (method === "POST" && path === "/api/search/metadata") {
       if (body?.filter?.ocr) return json(page([ASSETS[IDS.receipt]], { nextCursor: "c2" }));
@@ -392,6 +443,8 @@ export function fakeImmich(): FakeImmich {
     users,
     createdKeys,
     sessions,
+    photos,
+    trash,
     clock,
     callsTo: (method, path) => calls.filter((c) => c.method === method && c.path === path),
     respond: (method, path, response) => overrides.set(`${method} ${path}`, response),

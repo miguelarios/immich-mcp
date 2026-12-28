@@ -28,8 +28,10 @@ export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
  * A thin, typed client over the Immich REST API.
  *
  * It holds no state beyond configuration, so one instance is shared by every
- * MCP session. All calls are reads: the API key may be full-access, but this
- * client only ever issues GETs and the search POSTs (which read).
+ * MCP session. All calls are reads (GETs and the search POSTs) except the two
+ * under "changes", which only the opt-in upkeep tools make. Neither can delete
+ * for good, and the calls that could (`force`, emptying the trash) are not here
+ * on purpose, since the permission they need is the same one.
  */
 export interface ImmichClientConfig {
   baseUrl: string;
@@ -142,6 +144,39 @@ export class ImmichClient {
   listTags(): Promise<Tag[]> {
     return this.json("GET", "/tags");
   }
+
+  /**
+   * Whether trashed photos are kept, and for how many days. With the trash off, or kept for 0
+   * days, Immich deletes them for good the next night. Needs no permission.
+   */
+  async trashPolicy(): Promise<{ enabled: boolean; days: number }> {
+    const [features, config] = await Promise.all([
+      retryDropped(() => this.json<{ trash: boolean }>("GET", "/server/features")),
+      retryDropped(() => this.json<{ trashDays: number }>("GET", "/server/config")),
+    ]);
+    // Anything but a clear yes is a no: what follows is moving photos there.
+    return {
+      enabled: features.trash === true,
+      days: Number.isInteger(config.trashDays) ? config.trashDays : 0,
+    };
+  }
+
+  // ----- changes ------------------------------------------------------------
+
+  /**
+   * Moves assets to the trash. Needs `asset.delete`. Immich refuses the whole request over one id
+   * that is unknown or someone else's.
+   */
+  async trashAssets(ids: string[]): Promise<void> {
+    await this.request("DELETE", "/assets", { ids, force: false }, "application/json");
+  }
+
+  /** Takes assets back out of the trash. Needs `asset.delete`; refuses as `trashAssets` does. */
+  async restoreAssets(ids: string[]): Promise<void> {
+    await this.request("POST", "/trash/restore/assets", { ids }, "application/json");
+  }
+
+  // ----- images -------------------------------------------------------------
 
   async thumbnail(
     id: string,
